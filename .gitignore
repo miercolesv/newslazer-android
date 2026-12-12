@@ -1,0 +1,14 @@
+build/
+.tools/
+.gradle/
+local.properties
+*.jks
+*.keystore
+*.run
+.idea/
+eweka.local.txt
+*.dpapi
+*.nzb
+*.apk
+*.idsig
+analysis/
