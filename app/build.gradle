@@ -5,6 +5,7 @@ dependencies { implementation fileTree(dir: 'libs', include: ['*.jar']) }
 android {
     namespace 'org.newslazer.mobile'
     compileSdk 34
+    buildToolsVersion '35.0.0'
     defaultConfig {
         applicationId 'org.newslazer.mobile'
         minSdk 29

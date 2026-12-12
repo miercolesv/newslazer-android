@@ -84,19 +84,31 @@ The app can unpack ZIP, TAR, GZIP, TGZ, 7z, and uncompressed RAR archives. Use a
 
 ## For developers
 
-<details>
-<summary>Build and test on Windows</summary>
+### Android Studio
 
-Install JDK 17 or later, Android SDK Platform 34, and Android SDK Build Tools 35.0.0. Set `JAVA_HOME` and `ANDROID_HOME` to your JDK and Android SDK folders. Run these commands in PowerShell from the project root.
+Open the folder containing `settings.gradle` and let Android Studio sync the project. Set **Gradle JDK** to JDK 17 and install Android SDK Platform 34 and Build Tools 35.0.0 in **SDK Manager**. Select the **app** configuration to run it on a device or emulator.
+
+The included Gradle Wrapper downloads Gradle 8.7 on first use. To build from a terminal, set `JAVA_HOME` to your JDK 17 folder and `ANDROID_HOME` to the Android SDK folder. Run the command for your system from the project root.
+
+| System | Build a debug APK |
+| --- | --- |
+| Windows PowerShell | `.\gradlew.bat :app:assembleDebug` |
+| macOS or Linux | `./gradlew :app:assembleDebug` |
+
+Gradle writes the APK to `app/build/outputs/apk/debug/app-debug.apk`.
+
+Run the offline Java tests with `.\gradlew.bat checkJvm` on Windows or `./gradlew checkJvm` on macOS and Linux. For a live connection test, see the [Eweka test guide](Eweka-test.md).
+
+<details>
+<summary>Standalone PowerShell build on Windows</summary>
+
+With the same SDK and JDK settings, run this command in PowerShell from the project root.
 
 ```powershell
-.\test.ps1
 .\build.ps1
 ```
 
 The build produces a debug-signed APK at `build/NewsLazer.apk`. Keep `build/debug.keystore` private and reuse it to sign updates. To install on a connected device with USB debugging enabled, run `adb install -r build/NewsLazer.apk`.
-
-The test suite uses simulated network responses. For a live connection test, see the [Eweka test guide](Eweka-test.md).
 
 </details>
 

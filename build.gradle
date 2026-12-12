@@ -1,0 +1,30 @@
+// The existing JVM checks use main methods and run independently of Android.
+def libraries = fileTree('app/libs') { include '*.jar' }
+def compileChecks = tasks.register('compileJvmChecks', JavaCompile) {
+    source fileTree('app/src/main/java') {
+        exclude '**/MainActivity.java', '**/TransferService.java', '**/SavedLogin.java'
+    }
+    source fileTree('tests') { include '*.java' }
+    source 'tools/EwekaCheck.java'
+    classpath = libraries
+    destinationDirectory = layout.buildDirectory.dir('jvm-checks')
+    sourceCompatibility = '1.8'
+    targetCompatibility = '1.8'
+    options.encoding = 'UTF-8'
+    options.release = 8
+}
+
+def checks = fileTree('tests').matching { include '*Test.java' }.collect { file ->
+    def className = file.name - '.java'
+    tasks.register("run${className}", JavaExec) {
+        classpath = files(compileChecks, libraries)
+        mainClass = className == 'NzbTest' ? className : "org.newslazer.mobile.${className}"
+        enableAssertions = true
+    }
+}
+
+tasks.register('checkJvm') {
+    group = 'verification'
+    description = 'Run the offline Java test suites with assertions enabled.'
+    dependsOn checks
+}

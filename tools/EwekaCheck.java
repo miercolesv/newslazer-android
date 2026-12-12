@@ -39,7 +39,7 @@ public final class EwekaCheck {
             } else {
                 Console console = System.console();
                 if (console==null) {
-                    System.out.println("FAIL Open a regular PowerShell terminal to use the password prompt.");
+                    System.out.println("FAIL Run the check in an interactive terminal to use the password prompt.");
                     System.exit(1);
                 }
                 user = console.readLine("Eweka username: ").trim();
@@ -71,7 +71,7 @@ public final class EwekaCheck {
                     }else try(Nntp binary=new Nntp(HOST,Integer.parseInt(args[1]),user,new String(password))){
                         segment(binary,entries.get(0).segments.get(0));
                     }
-                }else System.out.println("SKIP Binary download. Supply -Nzb with a local test NZB to check one segment.");
+                }else System.out.println("SKIP Binary download. See Eweka-test.md to check a local NZB.");
             } finally { Arrays.fill(password,'\0'); }
         } catch(Exception error) { fail(error); }
         if (failures>0) System.exit(1);
