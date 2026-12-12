@@ -4,6 +4,12 @@ Search Usenet, browse newsgroups, and download files to your phone. NewsLazer Mo
 
 **[Download the latest APK](https://github.com/miercolesv/newslazer-android/releases/latest)**
 
+## Screenshots
+
+| Global search | Newsgroups | Download options |
+| :---: | :---: | :---: |
+| [![Global search results for Ubuntu 24.04](screenshots/search.png)](screenshots/search.png) | [![Newsgroups matching comp.lang](screenshots/groups.png)](screenshots/groups.png) | [![Download confirmation with PAR2 repair and archive extraction enabled](screenshots/download.png)](screenshots/download.png) |
+
 ## Install and sign in
 
 1. On the release page, tap **NewsLazer.apk** under **Assets**. Open the file on your phone to install it.
