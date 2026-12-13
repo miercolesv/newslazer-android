@@ -1,17 +1,28 @@
 <resources>
-    <color name="canvas">#F6F6FC</color>
+    <color name="canvas">#F4F7FA</color>
     <color name="panel">#FFFFFF</color>
-    <color name="field">#F1F0F9</color>
-    <color name="ink">#1B1B30</color>
-    <color name="muted">#59586D</color>
-    <color name="accent">#5141C5</color>
+    <color name="field">#EDF1F5</color>
+    <color name="ink">#19212A</color>
+    <color name="muted">#535F6B</color>
     <color name="on_accent">#FFFFFF</color>
-    <color name="selection">#E6E1FF</color>
-    <color name="outline">#D8D6E6</color>
+    <color name="outline">#D5DCE3</color>
+
+    <color name="brand_blue">#095AB5</color>
+    <color name="accent_blue">@color/brand_blue</color>
+    <color name="brand_teal">#006B64</color>
+    <color name="accent_teal">@color/brand_teal</color>
+    <color name="brand_green">#296828</color>
+    <color name="accent_green">@color/brand_green</color>
+    <color name="brand_orange">#984609</color>
+    <color name="accent_orange">@color/brand_orange</color>
+    <color name="brand_rose">#AB3053</color>
+    <color name="accent_rose">@color/brand_rose</color>
+    <color name="brand_purple">#5141C5</color>
+    <color name="accent_purple">@color/brand_purple</color>
 
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans-serif</item>
-        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:colorAccent">@color/accent_blue</item>
         <item name="android:windowBackground">@color/canvas</item>
         <item name="android:statusBarColor">@color/canvas</item>
         <item name="android:navigationBarColor">@color/panel</item>

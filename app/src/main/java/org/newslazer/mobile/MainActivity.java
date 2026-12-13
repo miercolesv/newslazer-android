@@ -21,8 +21,25 @@ import java.util.concurrent.*;
 public final class MainActivity extends Activity {
     private static final int PICK_FILE=11, PICK_DOWNLOADS=12;
     private String releaseTitle="";
+    private enum Accent {
+        BLUE("Blue",R.color.accent_blue,R.color.brand_blue,R.style.AccentBlue),
+        TEAL("Teal",R.color.accent_teal,R.color.brand_teal,R.style.AccentTeal),
+        GREEN("Green",R.color.accent_green,R.color.brand_green,R.style.AccentGreen),
+        ORANGE("Orange",R.color.accent_orange,R.color.brand_orange,R.style.AccentOrange),
+        ROSE("Rose",R.color.accent_rose,R.color.brand_rose,R.style.AccentRose),
+        PURPLE("Purple",R.color.accent_purple,R.color.brand_purple,R.style.AccentPurple);
+
+        final String label;
+        final int color, brand, style;
+        Accent(String label,int color,int brand,int style){
+            this.label=label; this.color=color; this.brand=brand; this.style=style;
+        }
+    }
+    private Accent palette;
+    private int brand;
     private int ink, accent, muted, selection, surface;
-    private LinearLayout shell, navigation, banner;
+    private LinearLayout shell, navigation, banner, bar;
+    private Button settingsButton;
     private int destination;
     private int navigationWidth=-1;
     private LinearLayout root, content;
@@ -63,23 +80,28 @@ public final class MainActivity extends Activity {
         source=Catalog.supports(host)?Source.CATALOG:Source.RECENT;
         port=prefs.getInt("port",563);
         ink=getColor(R.color.ink);
-        accent=getColor(R.color.accent);
         muted=getColor(R.color.muted);
-        selection=getColor(R.color.selection);
         surface=getColor(R.color.panel);
+        String savedAccent=prefs.getString("accent","");
+        Accent initial=Accent.BLUE;
+        for(Accent choice:Accent.values())if(choice.name().equals(savedAccent))initial=choice;
+        setAccent(initial);
         shell=column();
         root=column();
         banner=row();
         banner.setPadding(dp(20),dp(10),dp(20),dp(4));
         ImageView mark=new ImageView(this);
-        mark.setImageResource(R.drawable.icon);
+        mark.setImageResource(R.drawable.logo);
+        bindAccent(mark,()->mark.setBackground(shape(brand,9)));
         banner.addView(mark,dp(34),dp(34));
         TextView title=label("NewsLazer",22,ink);
         title.setPaddingRelative(dp(10),0,0,0);
-        banner.addView(title);
+        banner.addView(title,weight());
+        settingsButton=button("Settings",v->settings());
         root.addView(banner);
-        LinearLayout bar=row();
+        bar=row();
         spinner=new ProgressBar(this);
+        bindAccent(spinner,()->spinner.setIndeterminateTintList(ColorStateList.valueOf(accent)));
         bar.addView(spinner,dp(22),dp(22));
         status=label("",13,muted);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -90,7 +112,7 @@ public final class MainActivity extends Activity {
         bar.setPadding(dp(8),0,dp(8),0);
         root.addView(bar);
         LinearLayout transfers=row();
-        transferStatus=label("",14,accent);
+        transferStatus=accentLabel("",14);
         transferStatus.setPadding(dp(16),dp(6),dp(8),dp(6));
         transferStatus.setMaxLines(4);
         transfers.addView(transferStatus,weight());
@@ -153,7 +175,13 @@ public final class MainActivity extends Activity {
         }
         int gutter=dp(Math.max(0,(config.screenWidthDp-(rail?100:0)-720)/2));
         root.setPadding(gutter,0,gutter,0);
-        banner.setVisibility(config.screenHeightDp<480?View.GONE:View.VISIBLE);
+        boolean compact=config.screenHeightDp<480;
+        banner.setVisibility(compact?View.GONE:View.VISIBLE);
+        LinearLayout parent=compact?bar:banner;
+        if(settingsButton.getParent()!=parent){
+            if(settingsButton.getParent()!=null)((ViewGroup)settingsButton.getParent()).removeView(settingsButton);
+            parent.addView(settingsButton);
+        }
     }
 
     private void restoreLogin(){
@@ -180,6 +208,77 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private static int mix(int from,int to,float amount){
+        return Color.rgb(
+                Math.round(Color.red(from)*(1-amount)+Color.red(to)*amount),
+                Math.round(Color.green(from)*(1-amount)+Color.green(to)*amount),
+                Math.round(Color.blue(from)*(1-amount)+Color.blue(to)*amount));
+    }
+    private void setAccent(Accent choice){
+        palette=choice;
+        getTheme().applyStyle(choice.style,true);
+        accent=getColor(choice.color);
+        boolean dark=getResources().getConfiguration().isNightModeActive();
+        selection=mix(surface,accent,dark?0.20f:0.11f);
+        brand=getColor(choice.brand);
+    }
+
+    // Keep callbacks on the views they style so removed screens aren't retained.
+    private void bindAccent(View view,Runnable apply){
+        view.setTag(R.id.apply_accent,apply);
+        apply.run();
+    }
+    private void refreshAccent(View view){
+        Runnable apply=(Runnable)view.getTag(R.id.apply_accent);
+        if(apply!=null)apply.run();
+        if(view instanceof ViewGroup){
+            ViewGroup group=(ViewGroup)view;
+            for(int i=0;i<group.getChildCount();i++)refreshAccent(group.getChildAt(i));
+        }
+    }
+    private void settings(){
+        Dialog dialog=new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout panel=column();
+        panel.setMinimumWidth(dp(336));
+        panel.setPadding(dp(20),dp(14),dp(20),dp(18));
+        panel.addView(label("Settings",24,ink));
+        panel.addView(label("Accent colour",15,muted));
+        RadioGroup choices=new RadioGroup(this);
+        for(Accent choice:Accent.values()){
+            RadioButton option=new RadioButton(this);
+            option.setText(choice.label);
+            option.setTextSize(16);
+            option.setTextColor(ink);
+            option.setMinHeight(dp(54));
+            option.setCompoundDrawablePadding(dp(16));
+            option.setPaddingRelative(dp(12),0,dp(14),0);
+            GradientDrawable swatch=shape(getColor(choice.color),14);
+            swatch.setSize(dp(26),dp(26));
+            option.setCompoundDrawablesRelativeWithIntrinsicBounds(null,null,swatch,null);
+            option.setBackground(ripple(choice==palette?selection:Color.TRANSPARENT,16));
+            choices.addView(option,-1,-2);
+            option.setChecked(choice==palette);
+            option.setOnClickListener(v->{
+                dialog.dismiss();
+                if(choice==palette)return;
+                prefs.edit().putString("accent",choice.name()).apply();
+                setAccent(choice);
+                // Recolour in place to preserve drafts, scroll position and session-only logins.
+                refreshAccent(root);
+                navigation.removeAllViews();
+                selectDestination(destination);
+            });
+        }
+        panel.addView(choices);
+        scroll.addView(panel);
+        dialog.setContentView(scroll);
+        Window window=dialog.getWindow();
+        if(window!=null)window.setBackgroundDrawable(shape(surface,28));
+        dialog.show();
+    }
+
     private int dp(int px){return Math.round(px*getResources().getDisplayMetrics().density);}
     private LinearLayout.LayoutParams weight(){return new LinearLayout.LayoutParams(0,-2,1);}
     private LinearLayout column(){
@@ -204,6 +303,11 @@ public final class MainActivity extends Activity {
         }
         return t;
     }
+    private TextView accentLabel(String text,int size){
+        TextView t=label(text,size,accent);
+        bindAccent(t,()->t.setTextColor(accent));
+        return t;
+    }
     private GradientDrawable shape(int color,int radius){
         GradientDrawable bg=new GradientDrawable();
         bg.setColor(color);
@@ -217,18 +321,21 @@ public final class MainActivity extends Activity {
     private Button button(String text,View.OnClickListener action){
         Button b=new Button(this);
         b.setAllCaps(false); b.setText(text); b.setTextSize(15);
-        b.setTextColor(accent); b.setMinWidth(0); b.setMinimumWidth(0);
+        b.setMinWidth(0); b.setMinimumWidth(0);
         b.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         b.setMinHeight(dp(48));
         b.setPadding(dp(8),dp(6),dp(8),dp(6));
-        b.setBackground(ripple(Color.TRANSPARENT,28));
+        bindAccent(b,()->{
+            b.setTextColor(accent);
+            b.setBackground(ripple(Color.TRANSPARENT,28));
+        });
         b.setOnClickListener(v->{if(job==null || v==cancel) action.onClick(v);});
         return b;
     }
     private Button primary(String text, View.OnClickListener action){
         Button b=button(text,action);
         b.setPadding(dp(20),dp(10),dp(20),dp(10));
-        b.setBackground(ripple(accent,32));
+        bindAccent(b,()->b.setBackground(ripple(accent,32)));
         b.setTextColor(getColor(R.color.on_accent));
         return b;
     }
@@ -241,13 +348,22 @@ public final class MainActivity extends Activity {
         e.setTextColor(ink);
         e.setHintTextColor(muted);
         e.setPadding(dp(14),dp(10),dp(14),dp(10));
+        bindAccent(e,()->styleField(e));
+        return e;
+    }
+    private void styleField(EditText e){
+        e.setHighlightColor((accent & 0xffffff)|0x50000000);
+        Drawable cursor=e.getTextCursorDrawable();
+        if(cursor!=null){
+            cursor.mutate().setTint(accent);
+            e.setTextCursorDrawable(cursor);
+        }
         StateListDrawable states=new StateListDrawable();
         GradientDrawable focused=shape(surface,16);
         focused.setStroke(dp(2),accent);
         states.addState(new int[]{android.R.attr.state_focused},focused);
         states.addState(new int[0],shape(getColor(R.color.field),16));
         e.setBackground(states);
-        return e;
     }
     private void screen(int index,String message){
         if(index!=4){
@@ -326,13 +442,15 @@ public final class MainActivity extends Activity {
         scroll.addView(stack);
         content.addView(scroll);
         LinearLayout hero=column();
-        GradientDrawable gradient=new GradientDrawable(GradientDrawable.Orientation.BL_TR,
-                new int[]{0xff332487,0xff5241c7,0xff546ad1});
-        gradient.setCornerRadius(dp(24));
-        hero.setBackground(gradient);
+        bindAccent(hero,()->{
+            GradientDrawable gradient=new GradientDrawable(GradientDrawable.Orientation.BL_TR,
+                    new int[]{mix(brand,Color.BLACK,0.38f),brand});
+            gradient.setCornerRadius(dp(24));
+            hero.setBackground(gradient);
+        });
         hero.setPadding(dp(20),dp(16),dp(20),dp(16));
         hero.addView(label("Usenet account",28,Color.WHITE));
-        hero.addView(label("NewsLazer uses TLS to protect your login.",14,0xffeeecff));
+        hero.addView(label("NewsLazer uses TLS to protect your login.",14,Color.WHITE));
         stack.addView(hero);
         LinearLayout form=card();
         spaced(stack,form,12);
@@ -356,6 +474,8 @@ public final class MainActivity extends Activity {
         remember.setText("Remember sign-in on this phone");
         remember.setChecked(rememberedLogin);
         remember.setTextColor(ink);
+        bindAccent(remember,()->remember.setButtonTintList(new ColorStateList(
+                new int[][]{{android.R.attr.state_checked},{}},new int[]{accent,muted})));
         remember.setMinHeight(dp(48));
         spaced(form,remember,6);
         form.addView(new Space(this),-1,dp(6));
@@ -537,7 +657,7 @@ public final class MainActivity extends Activity {
         ScrollView scroll=new ScrollView(this);
         LinearLayout panel=column();
         panel.addView(label(article.subject,21,ink));
-        panel.addView(label(article.from+" · "+article.date,13,accent));
+        panel.addView(accentLabel(article.from+" · "+article.date,13));
         TextView body=label(pages.get(index),16,ink);
         body.setTextIsSelectable(true);
         panel.addView(body);
@@ -561,7 +681,11 @@ public final class MainActivity extends Activity {
     }
     private <T> BaseAdapter list(List<T> items,Rows<T> rows,View header){
         ListView list=new ListView(this);
-        if(header!=null)list.addHeaderView(header,null,false);
+        if(header!=null){
+            list.addHeaderView(header,null,false);
+            // ListView detaches the header when it scrolls out of view.
+            bindAccent(list,()->{if(header.getParent()==null)refreshAccent(header);});
+        }
         list.setDivider(new ColorDrawable(Color.TRANSPARENT));
         list.setDividerHeight(dp(6));
         list.setPadding(0,dp(8),0,dp(12));
@@ -582,13 +706,14 @@ public final class MainActivity extends Activity {
                     title.setMaxLines(3);
                     title.setEllipsize(TextUtils.TruncateAt.END);
                     panel.addView(title);
-                    TextView subtitle=label("",13,accent);
+                    TextView subtitle=accentLabel("",13);
                     panel.addView(subtitle);
                     panel.setTag(new ListRow(title,subtitle));
                     old=panel;
                 }
                 ListRow row=(ListRow)old.getTag();
                 row.title.setText(rows.title(item,i));
+                row.subtitle.setTextColor(accent);
                 String sub=rows.detail(item);
                 row.subtitle.setText(sub);
                 row.subtitle.setVisibility(sub.isEmpty()?View.GONE:View.VISIBLE);
@@ -748,15 +873,16 @@ public final class MainActivity extends Activity {
         });
         modes.setBackground(shape(surface,28));
         modes.setPadding(dp(4),dp(4),dp(4),dp(4));
+        Button active=catalog?all:newznab?extra:recent;
+        active.setSelected(true);
         for(Button mode:new Button[]{all,recent,extra}){
             mode.setTextSize(14);
             mode.setPadding(dp(2),dp(6),dp(2),dp(6));
-            mode.setTextColor(muted);
+            bindAccent(mode,()->{
+                mode.setTextColor(mode.isSelected()?accent:muted);
+                mode.setBackground(ripple(mode.isSelected()?selection:Color.TRANSPARENT,24));
+            });
         }
-        Button active=catalog?all:newznab?extra:recent;
-        active.setSelected(true);
-        active.setTextColor(accent);
-        active.setBackground(ripple(selection,24));
         if(Catalog.supports(host))modes.addView(all,weight());
         modes.addView(recent,weight());modes.addView(extra,weight());
         content.addView(modes);
@@ -951,8 +1077,10 @@ public final class MainActivity extends Activity {
         transferTitle.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         transferPanel.addView(transferTitle);
         transferProgress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-        transferProgress.setProgressTintList(ColorStateList.valueOf(accent));
-        transferProgress.setIndeterminateTintList(ColorStateList.valueOf(accent));
+        bindAccent(transferProgress,()->{
+            transferProgress.setProgressTintList(ColorStateList.valueOf(accent));
+            transferProgress.setIndeterminateTintList(ColorStateList.valueOf(accent));
+        });
         spaced(transferPanel,transferProgress,6);
         transferDetail=label("",14,muted);
         transferPanel.addView(transferDetail);
@@ -988,9 +1116,11 @@ public final class MainActivity extends Activity {
         empty.setGravity(Gravity.CENTER_HORIZONTAL);
         ImageView mark=new ImageView(this);
         mark.setImageResource(R.drawable.nav_downloads);
-        mark.setColorFilter(accent);
         mark.setScaleType(ImageView.ScaleType.CENTER);
-        mark.setBackground(shape(selection,28));
+        bindAccent(mark,()->{
+            mark.setColorFilter(accent);
+            mark.setBackground(shape(selection,28));
+        });
         empty.addView(mark,dp(56),dp(56));
         noSavedFiles=empty;
         empty.addView(label("No completed downloads",20,ink));

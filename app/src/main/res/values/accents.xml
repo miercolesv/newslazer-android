@@ -1,0 +1,22 @@
+<resources>
+    <item type="id" name="apply_accent" />
+
+    <style name="AccentBlue">
+        <item name="android:colorAccent">@color/accent_blue</item>
+    </style>
+    <style name="AccentTeal">
+        <item name="android:colorAccent">@color/accent_teal</item>
+    </style>
+    <style name="AccentGreen">
+        <item name="android:colorAccent">@color/accent_green</item>
+    </style>
+    <style name="AccentOrange">
+        <item name="android:colorAccent">@color/accent_orange</item>
+    </style>
+    <style name="AccentRose">
+        <item name="android:colorAccent">@color/accent_rose</item>
+    </style>
+    <style name="AccentPurple">
+        <item name="android:colorAccent">@color/accent_purple</item>
+    </style>
+</resources>
