@@ -35,6 +35,8 @@ public final class CatalogTest {
             require(entries.size() == 1 && entries.get(0).segments.get(0).equals("part@example.org"),
                     "Prepare the release for downloading");
         }
+        require(client.search("A&B <Example>", 2) == results, "Reuse recent page");
+        require(client.open(results.get(0)).size() == 1, "Reuse recent details");
         require(server.requests.size() == 6 && server.opens == 3 && server.closes == 3,
                 "Each authenticated connection must close");
         String login = server.requests.get(0);

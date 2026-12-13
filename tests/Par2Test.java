@@ -27,14 +27,29 @@ public final class Par2Test {
         Path root = Files.createDirectory(classes.resolve("par2-test-" + System.nanoTime()));
         try {
             assert Par2.repair(root.toFile()) == 0;
-            Files.write(root.resolve("sample.par2"), fixture("a.bin", "b.bin", 3));
+            assert Par2.needsRecovery(root.toFile());
+            byte[] volumes = fixture("a.bin", "b.bin", 3);
+            // Put a corrupt duplicate recovery packet ahead of the valid copy.
+            int firstRecovery = volumes.length - 3 * 72;
+            byte[] duplicate = Arrays.copyOfRange(volumes, firstRecovery, firstRecovery + 72);
+            duplicate[duplicate.length - 1] ^= 1;
+            ByteArrayOutputStream mixed = new ByteArrayOutputStream();
+            mixed.write(volumes, 0, firstRecovery);
+            mixed.write(duplicate);
+            mixed.write(volumes, firstRecovery, volumes.length - firstRecovery);
+            Files.write(root.resolve("sample.par2"), mixed.toByteArray());
             Files.write(root.resolve("a.bin"), new byte[]{0, 1, 2, 3, 99});
             Set<String> verified = new HashSet<>();
+            assert Par2.needsRecovery(root.toFile(), verified);
+            assert verified.isEmpty();
             assert Par2.repair(root.toFile(), verified) == 2;
             assert verified.equals(new HashSet<>(Arrays.asList("a.bin", "b.bin")));
             assert Arrays.equals(A, Files.readAllBytes(root.resolve("a.bin")));
             assert Arrays.equals(B, Files.readAllBytes(root.resolve("b.bin")));
             assert Par2.repair(root.toFile()) == 0;
+            verified.clear();
+            assert !Par2.needsRecovery(root.toFile(), verified);
+            assert verified.equals(new HashSet<>(Arrays.asList("a.bin", "b.bin")));
 
             Files.delete(root.resolve("b.bin"));
             Files.write(root.resolve("a.bin"), new byte[]{0, 1, 2, 3, 99});
@@ -49,6 +64,7 @@ public final class Par2Test {
             assert Files.notExists(root.getParent().resolve(escaped));
             assert root.toFile().list().length == 2;
 
+            widerStripes(root);
             Thread.currentThread().interrupt();
             try {
                 expectFailure(root.toFile(), "cancelled");
@@ -60,6 +76,24 @@ public final class Par2Test {
             Files.delete(root);
         }
         System.out.println("PAR2 tests passed.");
+    }
+
+    private static void widerStripes(Path root) throws Exception {
+        byte[] source = new byte[300001];
+        for (int i = 0; i < source.length; i++) source[i] = (byte) i;
+        int sliceSize = 512 * 1024;
+        byte[] desc = description("large.bin", source);
+        ByteBuffer main = buffer(28);
+        main.putLong(sliceSize).putInt(1).put(desc, 0, 16);
+        byte[] set = hash(main.array());
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(packet(set, "Main", main.array()));
+        out.write(packet(set, "FileDesc", desc));
+        out.write(packet(set, "RecvSlic", buffer(sliceSize + 4).putInt(0).put(source).array()));
+        Files.write(root.resolve("sample.par2"), out.toByteArray());
+        assert Par2.repair(root.toFile()) == 1;
+        assert Arrays.equals(source, Files.readAllBytes(root.resolve("large.bin")));
+        assert !Par2.needsRecovery(root.toFile());
     }
 
     private static void runInterop(String path) throws Exception {

@@ -35,7 +35,7 @@ public final class NntpPool implements Closeable, Staging.Fetch {
     synchronized String statistics() {
         return peak + " peak connections, " + refusals + " refused, " + retries + " retries";
     }
-    private boolean closed;
+    private volatile boolean closed;
 
     public NntpPool(String host, int port, String user, String password, int limit) {
         this(limit, () -> new Nntp(host, port, user, password));
@@ -62,11 +62,18 @@ public final class NntpPool implements Closeable, Staging.Fetch {
                 reusable = true;
                 throw unavailable;
             } catch (IOException failure) {
-                if (attempt != 0 || sink.started || !retryable(failure)
+                if (sink.failed || !retryable(failure) || closed
                         || Thread.currentThread().isInterrupted()) {
                     throw failure;
                 }
+                if (sink.started) {
+                    throw new PartialTransferException(failure);
+                }
+                if (attempt != 0) {
+                    throw failure;
+                }
             } finally {
+                sink.flushCount();
                 release(session, reusable);
             }
             // A stale connection can fail before the segment has reached the output.
@@ -216,24 +223,59 @@ public final class NntpPool implements Closeable, Staging.Fetch {
         }
     }
 
+    /** A transient network failure that requires the caller to discard its partial data. */
+    static final class PartialTransferException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        PartialTransferException(IOException cause) {
+            super("The NNTP connection failed during a segment download.", cause);
+        }
+    }
+
     private final class TrackingOutput extends OutputStream {
+        private static final int ACCOUNTING_CHUNK_BYTES = 64 * 1024;
         private final OutputStream out;
+        private int pending;
         boolean started;
+        boolean failed;
 
         TrackingOutput(OutputStream out) {
             this.out = out;
         }
 
         @Override public void write(int value) throws IOException {
-            started = true;
-            out.write(value);
-            received.incrementAndGet();
+            try {
+                out.write(value);
+            } catch (IOException failure) {
+                failed = true;
+                throw failure;
+            }
+            count(1);
         }
 
         @Override public void write(byte[] buffer, int offset, int length) throws IOException {
+            try {
+                out.write(buffer, offset, length);
+            } catch (IOException failure) {
+                failed = true;
+                throw failure;
+            }
+            count(length);
+        }
+
+        private void count(int length) {
             started |= length > 0;
-            out.write(buffer, offset, length);
-            received.addAndGet(length);
+            pending += length;
+            if (pending >= ACCOUNTING_CHUNK_BYTES) {
+                flushCount();
+            }
+        }
+
+        void flushCount() {
+            if (pending != 0) {
+                received.addAndGet(pending);
+                pending = 0;
+            }
         }
     }
 }

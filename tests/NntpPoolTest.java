@@ -26,6 +26,7 @@ public final class NntpPoolTest {
         abortClosesSessionsAndWakesWaiters();
         retryStaleConnectionBeforeOutput();
         discardTruncatedConnectionAfterOutput();
+        preserveSinkFailure();
         System.out.println("NNTP pool tests passed.");
     }
 
@@ -158,7 +159,9 @@ public final class NntpPoolTest {
             try {
                 pool.get("truncated@local", out);
                 throw new AssertionError("Expected truncated article failure");
-            } catch (EOFException expected) {
+            } catch (NntpPool.PartialTransferException expected) {
+                require(expected.getCause() instanceof EOFException, "Expected transport cause");
+                require(pool.bytesReceived() == 9, "Did not count output before transport failure");
                 require("partial\r\n".equals(out.toString("US-ASCII")), "Unexpected partial body");
                 require(opened.get() == 1, "Retried after returning partial bytes");
             }
@@ -166,6 +169,24 @@ public final class NntpPoolTest {
             pool.get("next@local", out);
             require("done\r\n".equals(out.toString("US-ASCII")), "Failed to replace broken connection");
             require(opened.get() == 2, "Expected one replacement connection");
+            require(pool.bytesReceived() == 15, "Did not count all delivered bytes");
+        }
+    }
+
+    private static void preserveSinkFailure() throws Exception {
+        IOException diskFailure = new EOFException("fixture write failure");
+        try (NntpPool pool = new NntpPool(1, () ->
+                session(() -> {}, "222 Body follows", "test", "."))) {
+            try {
+                pool.get("segment@local", new OutputStream() {
+                    @Override public void write(int value) throws IOException {
+                        throw diskFailure;
+                    }
+                });
+                throw new AssertionError("Expected sink failure");
+            } catch (IOException expected) {
+                require(expected == diskFailure, "Sink failure was wrapped or retried");
+            }
         }
     }
 

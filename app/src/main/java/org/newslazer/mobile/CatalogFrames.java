@@ -12,7 +12,7 @@ import java.util.zip.Inflater;
 
 /** Reads and writes the desktop catalog's length-prefixed XML messages. */
 final class CatalogFrames {
-    private static final int MAX_BYTES = 16 * 1024 * 1024;
+    static final int MAX_BYTES = 16 * 1024 * 1024;
     private static final int MAX_LENGTH_DIGITS = 8;
 
     private CatalogFrames() {}
@@ -40,6 +40,17 @@ final class CatalogFrames {
     }
 
     static byte[] read(InputStream input) throws IOException {
+        try (InputStream frame = open(input)) {
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = frame.read(buffer)) != -1) body.write(buffer, 0, count);
+            return body.toByteArray();
+        }
+    }
+
+    /** Opens a single frame without taking ownership of the underlying connection. */
+    static InputStream open(InputStream input) throws IOException {
         int next = input.read();
         boolean compressed = next == 'C';
         if (compressed) next = input.read();
@@ -55,55 +66,137 @@ final class CatalogFrames {
         if (next != '\n' || digits == 0) throw new IOException("Invalid catalog frame header.");
         checkLength(length);
 
-        byte[] body = new byte[length];
-        int offset = 0;
-        while (offset < length) {
-            int count = input.read(body, offset, length - offset);
-            if (count < 0) throw new EOFException("Catalog connection ended inside a frame.");
-            if (count == 0) throw new IOException("Catalog connection made no progress.");
-            offset += count;
+        FrameBody body = new FrameBody(input, length);
+        int first = body.read();
+        // Legacy writers omit the compression marker. The first size byte is
+        // then 0 or 1 for a frame within the limit.
+        if (!compressed && (length < 4 || first > 1)) {
+            body.prefix = first;
+            return body;
         }
-
-        // The desktop client accepts compressed response frames with no C marker.
-        // A four-byte size below the limit starts with 0 or 1. UTF-8 XML cannot.
-        if (compressed || (body.length >= 4 && (body[0] == 0 || body[0] == 1))) {
-            return inflate(body);
-        }
-        return body;
+        if (length < 4) throw new IOException("Invalid compressed catalog frame.");
+        int size = first;
+        for (int i = 1; i < 4; i++) size = (size << 8) | body.read();
+        if (size == 0 && length == 4) return body;
+        checkLength(size);
+        return new InflatedBody(body, length, size);
     }
 
-    private static byte[] inflate(byte[] body) throws IOException {
-        if (body.length < 4) throw new IOException("Invalid compressed catalog frame.");
-        int size = 0;
-        for (int i = 0; i < 4; i++) size = (size << 8) | (body[i] & 0xff);
-        if (size == 0 && body.length == 4) return new byte[0];
-        checkLength(size);
+    /** Limits reads to declared frame bytes, including any legacy padding. */
+    private static final class FrameBody extends InputStream {
+        private final InputStream source;
+        private int remaining;
+        private int prefix = -1;
 
-        Inflater zlib = new Inflater();
-        try {
-            zlib.setInput(body, 4, body.length - 4);
-            byte[] xml = new byte[size];
-            int offset = 0;
-            while (offset < xml.length && !zlib.finished()) {
-                int count = zlib.inflate(xml, offset, xml.length - offset);
-                if (count == 0) break;
-                offset += count;
+        FrameBody(InputStream source, int length) {
+            this.source = source;
+            remaining = length;
+        }
+
+        @Override public int read() throws IOException {
+            if (prefix != -1) {
+                int value = prefix;
+                prefix = -1;
+                return value;
             }
-            // Consume a possible end marker after the last output byte.
-            if (offset == xml.length && !zlib.finished() && zlib.inflate(new byte[1]) != 0) {
+            if (remaining == 0) return -1;
+            int value = source.read();
+            if (value == -1) throw truncated();
+            remaining--;
+            return value;
+        }
+
+        @Override public int read(byte[] buffer, int offset, int count) throws IOException {
+            if (count == 0) return 0;
+            if (prefix != -1) {
+                buffer[offset] = (byte) read();
+                return 1;
+            }
+            if (remaining == 0) return -1;
+            int actual = source.read(buffer, offset, Math.min(remaining, count));
+            if (actual == -1) throw truncated();
+            if (actual == 0) throw new IOException("Catalog connection made no progress.");
+            remaining -= actual;
+            return actual;
+        }
+
+        private EOFException truncated() {
+            return new EOFException("Catalog connection ended inside a frame.");
+        }
+    }
+
+    private static final class InflatedBody extends InputStream {
+        private final FrameBody body;
+        private final Inflater zlib = new Inflater();
+        private final byte[] compressed = new byte[8192];
+        private final byte[] single = new byte[1];
+        private final boolean allowPadding;
+        private int remaining;
+        private boolean verified;
+        private boolean closed;
+
+        InflatedBody(FrameBody body, int length, int size) {
+            this.body = body;
+            remaining = size;
+            allowPadding = length == size + size / 100 + 17;
+        }
+
+        @Override public int read() throws IOException {
+            return read(single, 0, 1) == -1 ? -1 : single[0] & 0xff;
+        }
+
+        @Override public int read(byte[] buffer, int offset, int count) throws IOException {
+            if (closed) throw new IOException("Catalog frame is closed.");
+            if (count == 0) return 0;
+            if (verified) return -1;
+            if (remaining == 0) {
+                verifyEnd();
+                return -1;
+            }
+            int actual = inflate(buffer, offset, Math.min(remaining, count));
+            if (actual == 0) throw wrongSize();
+            remaining -= actual;
+            return actual;
+        }
+
+        private int inflate(byte[] buffer, int offset, int count) throws IOException {
+            try {
+                while (!zlib.finished()) {
+                    int produced = zlib.inflate(buffer, offset, count);
+                    if (produced > 0) return produced;
+                    if (zlib.finished()) break;
+                    if (zlib.needsDictionary() || !zlib.needsInput()) throw wrongSize();
+                    int actual = body.read(compressed);
+                    if (actual == -1) throw wrongSize();
+                    zlib.setInput(compressed, 0, actual);
+                }
+                return 0;
+            } catch (DataFormatException ex) {
+                throw new IOException("Invalid zlib data in catalog frame.", ex);
+            }
+        }
+
+        private void verifyEnd() throws IOException {
+            // Validate the zlib trailer and reject additional expanded data.
+            if (inflate(single, 0, 1) != 0) {
                 throw new IOException("Compressed catalog frame exceeds its declared size.");
             }
-            // Desktop writers can leave the buffer at its original allocated
-            // length instead of trimming it to the compressed payload.
-            int legacyLength = size + size / 100 + 17;
-            boolean validPadding = zlib.getRemaining() == 0 || body.length == legacyLength;
-            if (offset != size || !zlib.finished() || !validPadding) {
-                throw new IOException("Compressed catalog frame does not match its declared size.");
+            if (zlib.getRemaining() + body.remaining != 0) {
+                // Older desktop writers leave the buffer at its original allocated
+                // length. Drain only the padding inside that declared frame.
+                if (!allowPadding) throw wrongSize();
+                while (body.read(compressed) != -1) { }
             }
-            return xml;
-        } catch (DataFormatException ex) {
-            throw new IOException("Invalid zlib data in catalog frame.", ex);
-        } finally {
+            verified = true;
+        }
+
+        private IOException wrongSize() {
+            return new IOException("Compressed catalog frame does not match its declared size.");
+        }
+
+        @Override public void close() {
+            if (closed) return;
+            closed = true;
             zlib.end();
         }
     }

@@ -22,6 +22,7 @@ public final class ArchivesTest {
         Path directory = Files.createDirectory(build.resolve("archive-fixture-" + System.nanoTime()));
         try {
             validArchives(directory);
+            repeatedFlatNames(directory);
             rejectsTraversalAndRollsBack(directory);
             rejectsCorruption(directory);
             respectsCancellation(directory);
@@ -52,6 +53,28 @@ public final class ArchivesTest {
         expect(output.resolve("two.txt"), "second");
         expect(input.resolve("untouched.txt"), "original");
         check(Files.isRegularFile(input.resolve("fixture.zip")), "source ZIP was preserved");
+    }
+
+    private static void repeatedFlatNames(Path directory) throws Exception {
+        Path input = Files.createDirectory(directory.resolve("duplicate-zip"));
+        Path output = Files.createDirectory(directory.resolve("duplicate-zip-output"));
+        write(output.resolve("shared.txt"), "existing");
+        write(output.resolve("shared (3).txt"), "reserved");
+        String[] names = new String[64];
+        String[] bodies = new String[names.length];
+        for (int i = 0; i < names.length; i++) {
+            names[i] = "directory" + i + "/shared.txt";
+            bodies[i] = "entry " + i;
+        }
+        zip(input.resolve("duplicate.zip"), names, bodies);
+
+        check(Archives.extract(input.toFile(), output.toFile()) == names.length, "all duplicates extracted");
+        expect(output.resolve("shared.txt"), "existing");
+        expect(output.resolve("shared (3).txt"), "reserved");
+        for (int i = 0; i < names.length; i++) {
+            int suffix = i == 0 ? 2 : i + 3;
+            expect(output.resolve("shared (" + suffix + ").txt"), bodies[i]);
+        }
     }
 
     private static void rejectsTraversalAndRollsBack(Path directory) throws Exception {

@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.database.SQLException;
 import android.net.Uri;
+import android.os.CancellationSignal;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.provider.DocumentsContract;
@@ -34,7 +35,7 @@ final class SavedDownload {
         this.mimeType = mimeType;
     }
 
-    static List<SavedDownload> load(Context context) throws IOException {
+    static List<SavedDownload> load(Context context, CancellationSignal cancellation) throws IOException {
         Uri collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
         String[] columns = {
                 MediaStore.MediaColumns._ID,
@@ -51,7 +52,7 @@ final class SavedDownload {
 
         List<SavedDownload> downloads = new ArrayList<>();
         try (Cursor cursor = context.getContentResolver().query(
-                collection, columns, selection, selectionArgs, sortOrder)) {
+                collection, columns, selection, selectionArgs, sortOrder, cancellation)) {
             if (cursor == null) {
                 throw new IOException("Could not load saved downloads.");
             }
@@ -94,7 +95,8 @@ final class SavedDownload {
     }
 
     // Older builds may have a different app ID. MediaStore hides their downloads.
-    static boolean includeLinkedFolder(Context context, List<SavedDownload> items) {
+    static boolean includeLinkedFolder(Context context, List<SavedDownload> items,
+                                       CancellationSignal cancellation) {
         String saved = context.getSharedPreferences("reader", Context.MODE_PRIVATE).getString(TREE, null);
         if (saved == null) return false;
         Uri tree = Uri.parse(saved);
@@ -103,7 +105,7 @@ final class SavedDownload {
                 Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_MIME_TYPE };
         java.util.Set<String> names = new java.util.HashSet<>();
         for (SavedDownload item : items) names.add(item.name);
-        try (Cursor cursor = context.getContentResolver().query(children, columns, null, null, null)) {
+        try (Cursor cursor = context.getContentResolver().query(children, columns, null, null, null, cancellation)) {
             if (cursor == null) return false;
             while (cursor.moveToNext()) {
                 String name = cursor.getString(1);

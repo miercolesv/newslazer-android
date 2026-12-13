@@ -45,6 +45,32 @@ public final class Nzb {
         return new Entry(filename(name,1), 0, ids);
     }
 
+    static Entry restoreEntry(String name, long bytes, List<String> ids) throws IOException {
+        if (name.isEmpty() || name.length() > 80 || name.startsWith(".")
+                || name.endsWith(".") || name.endsWith(" ") || bytes < 0
+                || ids.isEmpty() || ids.size() > MAX_SEGMENTS) {
+            throw new IOException("Invalid queued NZB entry.");
+        }
+        for (int i = 0; i < name.length(); i++) {
+            char ch = name.charAt(i);
+            if (Character.isISOControl(ch) || "/\\:*?\"<>|".indexOf(ch) >= 0) {
+                throw new IOException("Invalid queued filename.");
+            }
+        }
+        for (String id : ids) {
+            if (id.isEmpty() || id.length() > MAX_ID_LENGTH) {
+                throw new IOException("Invalid queued message ID.");
+            }
+            for (int i = 0; i < id.length(); i++) {
+                char ch = id.charAt(i);
+                if (ch < 33 || ch > 126 || ch == '<' || ch == '>') {
+                    throw new IOException("Invalid queued message ID.");
+                }
+            }
+        }
+        return new Entry(name, bytes, new ArrayList<>(ids));
+    }
+
     public static final class Entry {
         public final String name;
         // The size in the NZB describes encoded article bytes.

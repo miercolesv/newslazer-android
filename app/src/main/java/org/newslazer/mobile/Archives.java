@@ -91,6 +91,7 @@ public final class Archives {
     private static final class Extraction {
         private final File directory;
         private final Set<String> names = new HashSet<>();
+        private final Map<String, Integer> nextSuffix = new HashMap<>();
         private final List<Path> created = new ArrayList<>();
         private final byte[] buffer = new byte[BUFFER_SIZE];
         private long bytes;
@@ -249,10 +250,15 @@ public final class Archives {
             int dot = name.lastIndexOf('.');
             String stem = dot > 0 ? name.substring(0, dot) : name;
             String extension = dot > 0 ? name.substring(dot) : "";
-            for (int i = 0; i <= MAX_ENTRIES; i++) {
+            int start = nextSuffix.getOrDefault(name, 0);
+            for (int i = start; i <= MAX_ENTRIES; i++) {
+                interrupted();
                 String candidate = i == 0 ? name : stem + " (" + (i + 1) + ")" + extension;
                 Path target = new File(directory, candidate).toPath();
-                if (names.add(normalized(candidate)) && !Files.exists(target, LinkOption.NOFOLLOW_LINKS)) return target;
+                if (names.add(normalized(candidate)) && !Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                    nextSuffix.put(name, i + 1);
+                    return target;
+                }
             }
             throw new IOException("Could not find a unique archive filename.");
         }

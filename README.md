@@ -1,6 +1,6 @@
 # NewsLazer Mobile
 
-Search Usenet, browse newsgroups, and download files to your phone. NewsLazer Mobile is an unofficial app for **Android 10 or later**. You’ll need a Usenet account.
+Search Usenet, browse newsgroups, and download files to your phone. NewsLazer Mobile is an unofficial app for **Android 13 or later**. You’ll need a Usenet account.
 
 **[Download the latest APK](https://github.com/miercolesv/newslazer-android/releases/latest)**
 
@@ -28,7 +28,12 @@ Screenshots show sample data.
 2. Leave **Repair with PAR2 and extract archives** checked, then tap **Download**.
 3. Open **Downloads** to track progress and tap a completed file to open it. Android stores the originals and extracted files in **Download → NewsLazer**.
 
-Downloads continue while you use other apps. Allow notifications to track progress or stop a download.
+Downloads continue while you use other apps. Allow notifications to track progress or stop a download. Select more files and tap **Add to queue** to run another batch after this one.
+
+Two optional settings are available when repair and extraction are enabled.
+
+- **Keep only extracted files when extraction succeeds** skips saving the originals from that batch. Leave it off for mixed batches if you want to keep standalone files too. If extraction fails or produces no files, the app keeps the originals.
+- **Download recovery volumes only when needed** can skip matching PAR2 volumes when the index confirms that all the downloaded data files are intact.
 
 ## More ways to search
 
@@ -50,7 +55,11 @@ Global appears when you connect to `news.eweka.nl`. The app includes the catalog
 <details>
 <summary>Can I resume an interrupted download?</summary>
 
-After a force-stop or phone restart, start the download again manually. The app handles one batch at a time and uses up to 10 connections to download parts in parallel.
+Yes. Choose **Pause queue** in **Downloads** to keep your progress. After a force-stop or restart, reopen the app, sign in with the same account and tap **Resume queue**. NewsLazer rechecks saved parts before reusing them. Interrupted archive extraction may run again.
+
+**Stop current** cancels the current batch and moves to the next one. **Discard queue** removes paused batches and their temporary data. Files already saved to Downloads are kept.
+
+The queue holds up to 16 batches and 200,000 parts in total. Downloads share up to 10 connections across files within the active batch. The app stores the queue, file names, article identifiers and partial files privately on the device. It uses an account fingerprint to match the queue to your login. The queue contains no password.
 
 </details>
 
@@ -88,9 +97,9 @@ The app can unpack ZIP, TAR, GZIP, TGZ, 7z, and uncompressed RAR archives. Use a
 
 ### Android Studio
 
-Open the folder containing `settings.gradle` and let Android Studio sync the project. Set **Gradle JDK** to JDK 17 and install Android SDK Platform 34 and Build Tools 35.0.0 in **SDK Manager**. Select the **app** configuration to run it on a device or emulator.
+Open the folder containing `settings.gradle` and let Android Studio sync the project. The Gradle daemon uses JetBrains Runtime 21. Install Android SDK Platform 37 and the Build Tools requested by Android Studio in **SDK Manager**. Select the **app** configuration to run it on a device or emulator.
 
-The included Gradle Wrapper downloads Gradle 8.7 on first use. To build from a terminal, set `JAVA_HOME` to your JDK 17 folder and `ANDROID_HOME` to the Android SDK folder. Run the command for your system from the project root.
+The included Gradle Wrapper downloads Gradle 9.6.0 on first use. To build from a terminal, set `JAVA_HOME` to your JDK 21 folder and `ANDROID_HOME` to the Android SDK folder. Run the command for your system from the project root.
 
 | System | Build a debug APK |
 | --- | --- |
@@ -100,6 +109,24 @@ The included Gradle Wrapper downloads Gradle 8.7 on first use. To build from a t
 Gradle writes the APK to `app/build/outputs/apk/debug/app-debug.apk`.
 
 Run the offline Java tests with `.\gradlew.bat checkJvm` on Windows or `./gradlew checkJvm` on macOS and Linux. For a live connection test, see the [Eweka test guide](Eweka-test.md).
+
+<details>
+<summary>Check download recovery on a physical Android device</summary>
+
+This offline check uses a synthetic file and removes it after verification. It restarts the app process, so wait for any active transfers to finish. Use the same device serial for both phases. Each phase should print `PASS`.
+
+```powershell
+$serial = Read-Host "Device serial"
+.\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
+adb -s $serial install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s $serial install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+$key = [guid]::NewGuid().ToString()
+adb -s $serial shell am instrument -w -e id $key -e phase stage org.newslazer.mobile.test/org.newslazer.mobile.StorageCheck
+adb -s $serial shell am instrument -w -e id $key -e phase resume org.newslazer.mobile.test/org.newslazer.mobile.StorageCheck
+adb -s $serial uninstall org.newslazer.mobile.test
+```
+
+</details>
 
 <details>
 <summary>Standalone PowerShell build on Windows</summary>

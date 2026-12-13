@@ -2,18 +2,20 @@ package org.newslazer.mobile;
 
 import android.app.*;
 import android.content.*;
-import android.net.Uri;
 import android.os.*;
-import android.provider.MediaStore;
 import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
 
-/** One foreground batch, independent of the lifetime of the screen that started it. */
+/** Queue transitions are confined to main. Disk commits are ordered on STORE. */
 public final class TransferService extends Service {
     private static final String CHANNEL="transfers";
     private static final int NOTICE=41;
+    private static final String TIMEOUT_MESSAGE="Background time limit reached. Resume from Downloads.";
     private static final Handler MAIN=new Handler(Looper.getMainLooper());
+    private static final ExecutorService STORE=Executors.newSingleThreadExecutor();
+    private static final List<TransferQueue.Item> queue=new ArrayList<>();
+    private static boolean loading,ready,committing,broken;
     private static Batch current;
     private static DownloadProgress downloadProgress;
     static String outcomeTitle="";
@@ -21,47 +23,163 @@ public final class TransferService extends Service {
     static Set<Nzb.Entry> completed=Collections.emptySet();
     static Runnable listener;
     private final ExecutorService executor=Executors.newSingleThreadExecutor();
-    private Future<?> future;
-    private long lastUpdate;
+    private Batch running;
+    private boolean destroyed,timedOut;
 
     private static final class Batch {
         final String host,user,password;
         final int port;
+        final TransferQueue.Item item;
         final List<Nzb.Entry> entries;
-        final boolean process;
-        final Set<Nzb.Entry> skipped=new HashSet<>();
-        volatile boolean cancelled;
+        final Future<?> stored;
+        Set<Integer> skipped=Collections.emptySet();
+        volatile boolean cancelled,drop;
         volatile Thread worker;
-        Batch(String host,int port,String user,String password,List<Nzb.Entry> entries,boolean process){
+        Batch(String host,int port,String user,String password,Future<?> stored){
             this.host=host; this.port=port; this.user=user; this.password=password;
-            this.entries=new ArrayList<>(entries); this.process=process;
+            this.stored=stored; item=queue.get(0); entries=item.entries;
         }
     }
 
     static boolean active(){return current!=null;}
+    static int queued(){return broken?1:queue.size();}
+    static boolean paused(){return !active() && !committing && !queue.isEmpty();}
     static int progressPercent(){return downloadProgress==null?-1:downloadProgress.percent;}
     static String currentFileName(){return downloadProgress==null?"":downloadProgress.fileName;}
+    static void forgetCompleted(){
+        completed=Collections.emptySet();
+        if(!active() && !broken){
+            outcomeTitle=queue.isEmpty()?"":"Downloads paused";
+            message=queue.isEmpty()?"":"Sign in to resume.";
+        }
+    }
 
+    private static File root(Context app){return new File(app.getNoBackupFilesDir(),"transfers");}
+    static void restore(Context context){
+        if(ready || loading)return;
+        Context app=context.getApplicationContext();
+        loading=true;
+        STORE.execute(()->{
+            try{
+                File dir=root(app);
+                List<TransferQueue.Item> items=TransferQueue.load(dir);
+                removeOrphans(app,items);
+                MAIN.post(()->{
+                    loading=false; ready=true;
+                    queue.addAll(items);
+                    if(!items.isEmpty()){
+                        outcomeTitle="Downloads paused";
+                        update("Resume with the same account to continue.");
+                    }
+                });
+            }catch(Exception e){
+                MAIN.post(()->{
+                    loading=false; ready=true; broken=true;
+                    outcomeTitle="Queue unavailable";
+                    update("Could not read the queue. Retry after restarting or discard the queue.");
+                });
+            }
+        });
+    }
+    private static void removeOrphans(Context app,List<TransferQueue.Item> items){
+        Set<String> keep=new HashSet<>();
+        for(TransferQueue.Item item:items)keep.add(item.id);
+        File[] children=root(app).listFiles();
+        if(children==null)return;
+        for(File child:children)if(child.isDirectory() && !keep.contains(child.getName())){
+            DownloadPublisher.cleanup(app,child);
+            clear(child);
+        }
+    }
+    private static void available(){
+        if(!ready || committing)throw new IllegalStateException("Updating the queue. Try again shortly.");
+        if(broken)throw new IllegalStateException("Discard the unreadable queue before starting another download.");
+    }
+    private static Future<?> persist(Context context){
+        Context app=context.getApplicationContext();
+        List<TransferQueue.Item> snapshot=new ArrayList<>(queue);
+        return STORE.submit(()->{TransferQueue.save(root(app),snapshot);return null;});
+    }
     static void start(Context context,String host,int port,String user,String password,
-                      List<Nzb.Entry> entries,boolean process){
-        if(active())throw new IllegalStateException("A download is already running.");
-        current=new Batch(host,port,user,password,entries,process);
+                      List<Nzb.Entry> entries,boolean process,boolean onlyExtracted,boolean deferParity){
+        available();
+        if(!queue.isEmpty() && !queue.get(0).matches(host,port,user))
+            throw new IllegalStateException("Resume or discard the other account’s queue first.");
+        boolean startNow=queue.isEmpty();
+        TransferQueue.Item item=new TransferQueue.Item(host,port,user,entries,process,onlyExtracted,deferParity);
+        queue.add(item);
+        try{TransferQueue.validate(queue);}
+        catch(IOException e){queue.remove(item);throw new IllegalStateException(reason(e));}
+        Future<?> saved=persist(context);
+        if(startNow){
+            launch(context,new Batch(host,port,user,password,saved));
+        }else{
+            STORE.execute(()->{
+                try{saved.get();}
+                catch(Exception error){
+                    MAIN.post(()->{
+                        if(queue.contains(item) && !committing){
+                            queue.remove(item);
+                            update("Could not save queued download. Check free space.");
+                        }
+                    });
+                }
+            });
+            if(listener!=null)listener.run();
+        }
+    }
+    static void resume(Context context,String host,int port,String user,String password){
+        available();
+        if(!paused())return;
+        if(!queue.get(0).matches(host,port,user))
+            throw new IllegalStateException("Sign in to the account that started this queue.");
+        launch(context,new Batch(host,port,user,password,persist(context)));
+    }
+    private static void launch(Context context,Batch batch){
+        current=batch;
         completed=Collections.emptySet();
         try{
             context.startForegroundService(new Intent(context,TransferService.class));
             update("Preparing download…");
         }catch(RuntimeException failure){
             current=null;
-            throw failure;
+            outcomeTitle="Downloads paused";
+            update("Android prevented the download from starting. Tap Resume to try again.");
+            throw new IllegalStateException(message,failure);
         }
     }
-    static void cancel(){
-        if(current!=null){
-            current.cancelled=true;
-            Thread worker=current.worker;
-            if(worker!=null)worker.interrupt();
-            update("Cancelling…");
+    static void discard(Context context){
+        if(active() || committing || !ready)return;
+        Context app=context.getApplicationContext();
+        committing=true;
+        update("Discarding queue…");
+        STORE.execute(()->{
+            try{
+                TransferQueue.save(root(app),Collections.emptyList());
+                removeOrphans(app,Collections.emptyList());
+                MAIN.post(()->{
+                    queue.clear(); broken=false; committing=false;
+                    outcomeTitle="Queue cleared";
+                    update("Saved downloads were kept.");
+                });
+            }catch(Exception e){
+                MAIN.post(()->{committing=false;update("Could not clear the queue. Try again.");});
+            }
+        });
+    }
+    static void cancel(){requestStop(true);}
+    static void pause(){requestStop(false);}
+    private static void requestStop(boolean drop){
+        if(current!=null && !current.cancelled && !committing){
+            current.drop=drop;
+            interrupt(current);
+            update(drop?"Cancelling…":"Pausing…");
         }
+    }
+    private static void interrupt(Batch batch){
+        batch.cancelled=true;
+        Thread worker=batch.worker;
+        if(worker!=null)worker.interrupt();
     }
     private static void update(String text){
         update(text,null);
@@ -96,50 +214,103 @@ public final class TransferService extends Service {
             return START_NOT_STICKY;
         }
         if(current==null){stopSelf();return START_NOT_STICKY;}
-        if(future!=null)return START_NOT_STICKY;
+        if(running!=null)return START_NOT_STICKY;
         NotificationManager manager=getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"Downloads",NotificationManager.IMPORTANCE_LOW));
         manager.cancel(NOTICE+1);
         startForeground(NOTICE,notification("Preparing download…",true));
-        Batch batch=current;
-        future=executor.submit(()->execute(batch));
+        begin(current);
         return START_NOT_STICKY;
+    }
+    private void begin(Batch batch){
+        running=batch;
+        executor.execute(()->execute(batch));
+    }
+    @Override public void onTimeout(int startId,int fgsType){
+        timedOut=true;
+        if(running!=null)interrupt(running);
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
+        update(TIMEOUT_MESSAGE);
     }
     private void execute(Batch batch){
         batch.worker=Thread.currentThread();
         PowerManager.WakeLock wake=getSystemService(PowerManager.class)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"NewsLazer:transfer");
-        File work=new File(getFilesDir(),"transfer");
         String outcome;
         boolean success=false;
         try{
+            check(batch);
             wake.acquire(6*60*60*1000L);
-            clear(work);
-            outcome=process(batch,work);
+            batch.stored.get();
+            check(batch);
+            outcome=process(batch,new File(root(this),batch.item.id));
             success=true;
         }catch(Exception e){
-            outcome=batch.cancelled?"Download cancelled":"Download stopped. "+reason(e);
+            outcome=batch.cancelled?(batch.drop?"Download cancelled":"Tap Resume to continue.")
+                :"Download paused. "+reason(e instanceof ExecutionException && e.getCause() instanceof Exception
+                    ?(Exception)e.getCause():e);
         }finally{
             batch.worker=null;
             Thread.interrupted();
-            clear(work);
             if(wake.isHeld())wake.release();
         }
         final String result=outcome;
         final boolean done=success;
-        MAIN.post(()->{
-            if(current!=batch)return;
-            if(done){
-                completed=new HashSet<>(batch.entries);
-                completed.removeAll(batch.skipped);
+        MAIN.post(()->complete(batch,done,result));
+    }
+    private void complete(Batch batch,boolean success,String result){
+        if(current!=batch)return;
+        if(!success && !batch.drop){
+            finish(batch,false,result);
+            return;
+        }
+        committing=true;
+        List<TransferQueue.Item> remaining=new ArrayList<>(queue.subList(1,queue.size()));
+        Context app=getApplicationContext();
+        STORE.execute(()->{
+            try{
+                TransferQueue.save(root(app),remaining);
+            }catch(Exception e){
+                MAIN.post(()->{
+                    committing=false;
+                    batch.drop=false;
+                    finish(batch,false,"Could not update the queue. Free space and resume.");
+                });
+                return;
             }
-            outcomeTitle=done?"Download complete":batch.cancelled?"Download cancelled":"Download failed";
-            current=null; future=null;
-            stopForeground(STOP_FOREGROUND_REMOVE);
-            getSystemService(NotificationManager.class).notify(NOTICE+1,notification(result,false));
-            update(result);
-            stopSelf();
+            File work=new File(root(app),batch.item.id);
+            if(!success)DownloadPublisher.cleanup(app,work);
+            clear(work);
+            MAIN.post(()->{
+                queue.remove(0);
+                committing=false;
+                finish(batch,success,result);
+            });
         });
+    }
+    private void finish(Batch batch,boolean success,String result){
+        if(current!=batch)return;
+        if(success){
+            Set<Nzb.Entry> saved=new HashSet<>(batch.entries);
+            for(int index:batch.skipped)saved.remove(batch.entries.get(index));
+            completed=Collections.unmodifiableSet(saved);
+        }
+        running=null;
+        current=null;
+        if(timedOut)result=TIMEOUT_MESSAGE;
+        outcomeTitle=success?"Download complete":batch.drop?"Download cancelled":"Downloads paused";
+        update(result);
+        if(destroyed || timedOut)return;
+        if((success || batch.drop) && !queue.isEmpty()){
+            current=new Batch(batch.host,batch.port,batch.user,batch.password,persist(this));
+            update("Preparing next download…");
+            begin(current);
+            return;
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        getSystemService(NotificationManager.class).notify(NOTICE+1,notification(result,false));
+        stopSelf();
     }
     private static String reason(Exception e){
         String text=e.getMessage();
@@ -156,11 +327,8 @@ public final class TransferService extends Service {
     private static void check(Batch batch)throws InterruptedIOException{
         if(batch.cancelled || Thread.currentThread().isInterrupted())throw new InterruptedIOException();
     }
-    private void report(Batch batch,String text,boolean force)throws IOException{
+    private void report(Batch batch,String text)throws IOException{
         check(batch);
-        long now=SystemClock.elapsedRealtime();
-        if(!force && now-lastUpdate<650)return;
-        lastUpdate=now;
         MAIN.post(()->{
             if(current==batch && !batch.cancelled){
                 update(text);
@@ -199,10 +367,11 @@ public final class TransferService extends Service {
             for(Nzb.Entry entry:batch.entries)total+=entry.segments.size();
             totalSegments=total;
         }
-        void track(Nzb.Entry entry,String displayName,String prefix,long previousSegments,int done){
-            int percent=totalSegments==0?-1:(int)((previousSegments+done)*100/totalSegments);
-            String label=prefix+" · "+done+"/"+entry.segments.size();
-            progress=new DownloadProgress(label,displayName,Math.min(percent,99));
+        void track(int index,String fileName,int done)throws IOException{
+            check(batch);
+            int percent=totalSegments==0?-1:(int)(done*100L/totalSegments);
+            progress=new DownloadProgress("File "+(index+1)+" of "+batch.entries.size()
+                +" · "+done+"/"+totalSegments+" parts",fileName,Math.min(percent,99));
         }
         public void run(){
             if(current!=batch || batch.cancelled)return;
@@ -218,108 +387,94 @@ public final class TransferService extends Service {
     }
 
     private String process(Batch batch,File work)throws IOException{
+        OutputPlan plan=OutputPlan.load(work);
+        if(plan==null)plan=prepare(batch,work);
+        for(int index:plan.skipped)
+            if(index<0 || index>=batch.entries.size())throw new IOException("Invalid download plan.");
+        batch.skipped=plan.skipped;
+        // The atomic plan owns all remaining private files, even after a process restart.
+        clear(new File(work,"parts"));
+        report(batch,"Saving to Downloads / NewsLazer…");
+        DownloadPublisher publisher=new DownloadPublisher(this,work);
+        for(OutputPlan.Entry entry:plan.files){
+            check(batch);
+            File file=new File(work,entry.key);
+            if(file.isFile() && file.length()==entry.size){
+                publisher.publish(file,entry.key);
+                file.delete();
+            }else if(!publisher.isPublished(entry.key,entry.size)){
+                throw new IOException("An output file is missing. Discard this queue and retry.");
+            }
+        }
+        return plan.summary;
+    }
+
+    private OutputPlan prepare(Batch batch,File work)throws IOException{
         File input=new File(work,"incoming"), output=new File(work,"extracted");
-        if(!input.mkdirs() || !output.mkdir())throw new IOException("Cannot create temporary storage.");
-        Set<String> incomplete=new HashSet<>();
-        Set<String> incompleteParity=new HashSet<>();
-        int index=0;
-        int connections=NntpPool.MAX_CONNECTIONS;
+        // Keep verified input ranges in place. Extraction can be repeated after interruption.
+        clear(output);
+        if((!input.mkdirs() && !input.isDirectory()) || !output.mkdir())throw new IOException("Cannot create temporary storage.");
+        Set<String> verified=new HashSet<>();
+        BatchDownload download;
         String stats;
-        try(NntpPool pool=new NntpPool(batch.host,batch.port,batch.user,batch.password,connections)){
+        try(NntpPool pool=new NntpPool(batch.host,batch.port,batch.user,batch.password,NntpPool.MAX_CONNECTIONS)){
             Meter meter=new Meter(batch,pool);
-            long processedSegments=0;
-            try{
-              for(Nzb.Entry item:batch.entries){
-                String prefix="File "+(++index)+" of "+batch.entries.size();
-                String displayName=FileLabels.display(item.name,"",index);
-                long previousSegments=processedSegments;
-                meter.track(item,displayName,prefix,previousSegments,0);
-                if(index==1)MAIN.post(meter);
-                Staging.Result result=Staging.receiveFile(input,item,pool,n->{
-                    check(batch);
-                    meter.track(item,displayName,prefix,previousSegments,n);
-                },connections);
-                check(batch);
-                processedSegments+=item.segments.size();
-                if(!result.complete){
-                    String name=result.file==null?item.name:result.file.getName();
-                    if(name.toLowerCase(Locale.ROOT).endsWith(".par2")){
-                        incompleteParity.add(name);
-                        batch.skipped.add(item);
-                    }
-                    else incomplete.add(name);
-                }
-              }
-              stats=rate(pool.bytesReceived(),SystemClock.elapsedRealtime()-meter.start)+" average, "+pool.statistics()+".";
+            meter.track(0,FileLabels.display(batch.entries.get(0).name,"",1),0);
+            MAIN.post(meter);
+            try(BatchDownload task=new BatchDownload(work,batch.entries,pool,meter::track)){
+                download=task;
+                task.receive(batch.item.deferParity,verified);
+                stats=rate(pool.bytesReceived(),SystemClock.elapsedRealtime()-meter.start)+" average, "+pool.statistics()+".";
             }finally{
                 MAIN.post(()->MAIN.removeCallbacks(meter));
             }
         }
-        Set<String> verified=new HashSet<>();
         int repaired=0, extracted=0;
         String warning="";
-        if(batch.process){
-            report(batch,"Checking PAR2 recovery data…",true);
+        if(batch.item.process && verified.isEmpty()){
+            report(batch,"Checking PAR2 recovery data…");
             try{repaired=Par2.repair(input,verified);}
             catch(IOException e){
-                if(!incomplete.isEmpty())throw e;
+                check(batch);
+                if(!download.incomplete.isEmpty())throw e;
                 warning=" PAR2 check failed. "+reason(e);
             }
         }
-        if(!verified.containsAll(incomplete))
-            throw new IOException("Missing or corrupt parts. Nothing was saved. Retry with all PAR2 files or choose another release.");
-        if(batch.process && warning.isEmpty()){
-            report(batch,"Extracting archives…",true);
+        if(!verified.containsAll(download.incomplete))
+            throw new IOException("Missing or corrupt parts. Retry with all PAR2 files or choose another release.");
+        if(batch.item.process && warning.isEmpty()){
+            report(batch,"Extracting archives…");
             try{extracted+=Archives.extract(input,output);}
             catch(IOException e){warning+=" "+reason(e);}
             check(batch);
             try{extracted+=Packed.extract(input,output);}
             catch(IOException e){warning+=" "+reason(e);}
         }
-        report(batch,"Saving to Downloads / NewsLazer…",true);
-        int published=0;
+        check(batch);
+        boolean extractedOnly=batch.item.onlyExtracted && extracted>0 && warning.isEmpty();
+        List<String> keys=new ArrayList<>();
         for(File folder:new File[]{input,output}){
+            if(extractedOnly && folder.equals(input))continue;
             File[] files=folder.listFiles();
             if(files==null)throw new IOException("Cannot read staged files.");
             for(File file:files){
                 check(batch);
-                if(!file.isFile() || (folder.equals(input) && incompleteParity.contains(file.getName())))continue;
-                publish(batch,file);
-                published++;
+                if(!file.isFile() || (folder.equals(input) && download.badParity.contains(file.getName())))continue;
+                keys.add(folder.getName()+"/"+file.getName());
             }
         }
-        if(published==0)throw new IOException("No complete files.");
-        if(!incompleteParity.isEmpty())warning+=" Skipped "+incompleteParity.size()+" incomplete PAR2 volumes.";
-        return "Saved "+published+" to Downloads / NewsLazer. "+repaired+" repaired, "+extracted+" extracted."+warning+" "+stats;
-    }
-
-    private void publish(Batch batch,File file)throws IOException{
-        ContentResolver resolver=getContentResolver();
-        ContentValues values=new ContentValues();
-        values.put(MediaStore.MediaColumns.DISPLAY_NAME,file.getName());
-        values.put(MediaStore.MediaColumns.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/NewsLazer/");
-        values.put(MediaStore.MediaColumns.IS_PENDING,1);
-        Uri uri=resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values);
-        if(uri==null)throw new IOException("Cannot create download.");
-        boolean published=false;
-        try{
-            try(InputStream in=new FileInputStream(file);OutputStream out=resolver.openOutputStream(uri)){
-                if(out==null)throw new IOException("Cannot write download.");
-                byte[] buffer=new byte[128*1024];
-                int n;
-                while((n=in.read(buffer))!=-1){check(batch);out.write(buffer,0,n);}
-            }
-            check(batch);
-            values.clear(); values.put(MediaStore.MediaColumns.IS_PENDING,0);
-            if(resolver.update(uri,values,null,null)!=1)throw new IOException("Could not publish download.");
-            published=true;
-        }finally{
-            if(!published)resolver.delete(uri,null,null);
-        }
+        if(keys.isEmpty())throw new IOException("No complete files.");
+        if(!download.skipped.isEmpty())warning+=" Skipped "+download.skipped.size()+" PAR2 volumes.";
+        String summary="Saved "+keys.size()+" to Downloads / NewsLazer. "+repaired+" repaired, "
+            +extracted+" extracted."+warning+" "+stats;
+        OutputPlan plan=OutputPlan.commit(work,keys,summary,download.skipped);
+        if(extractedOnly)clear(input);
+        return plan;
     }
     @Override public void onDestroy(){
-        if(future!=null){cancel();future.cancel(true);current=null;}
-        executor.shutdownNow();
+        destroyed=true;
+        if(running!=null)interrupt(running);
+        executor.shutdown();
         super.onDestroy();
     }
 }

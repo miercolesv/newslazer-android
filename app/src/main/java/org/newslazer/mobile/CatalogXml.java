@@ -1,7 +1,9 @@
 package org.newslazer.mobile;
 
 import java.io.ByteArrayInputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -16,7 +18,6 @@ import org.xml.sax.ext.DefaultHandler2;
 
 /** Reads the desktop catalog's release metadata and ordered Usenet article IDs. */
 final class CatalogXml {
-    private static final int MAX_BYTES = 16 * 1024 * 1024;
     private static final int MAX_SEGMENTS = 100000;
     private static final int MAX_FILES = 4000;
     private static final int MAX_RESULTS = 1000;
@@ -43,19 +44,30 @@ final class CatalogXml {
     }
 
     static List<Result> parse(byte[] xml) throws IOException {
+        if (xml == null || xml.length > CatalogFrames.MAX_BYTES) throw invalid();
+        return parse(new ByteArrayInputStream(xml));
+    }
+
+    static List<Result> parse(InputStream xml) throws IOException {
         CatalogHandler handler = decode(xml);
         if (!handler.sawCatalog || handler.error) throw invalid();
         return Collections.unmodifiableList(handler.results);
     }
 
     static void requireLogin(byte[] xml) throws IOException {
+        if (xml == null || xml.length > CatalogFrames.MAX_BYTES) throw invalid();
+        requireLogin(new ByteArrayInputStream(xml));
+    }
+
+    static void requireLogin(InputStream xml) throws IOException {
         CatalogHandler handler = decode(xml);
         if (!handler.login || handler.error)
             throw new IOException("Catalog sign-in was not accepted.");
     }
 
-    private static CatalogHandler decode(byte[] xml) throws IOException {
-        if (xml == null || xml.length > MAX_BYTES) throw invalid();
+    private static CatalogHandler decode(InputStream xml) throws IOException {
+        if (xml == null) throw invalid();
+        XmlInput input = new XmlInput(xml);
         CatalogHandler handler = new CatalogHandler();
         try {
             SAXParserFactory factory = SAXParserFactory.newInstance();
@@ -67,11 +79,39 @@ final class CatalogXml {
             reader.setEntityResolver(handler);
             reader.setContentHandler(handler);
             reader.setErrorHandler(handler);
-            reader.parse(new InputSource(new ByteArrayInputStream(xml)));
+            reader.parse(new InputSource(input));
+            // Finish validating the frame even if this parser stopped without reading EOF.
+            if (input.read() != -1) throw invalid();
         } catch (ParserConfigurationException | SAXException e) {
             throw invalid();
         }
         return handler;
+    }
+
+    /** Enforces the same limit for frame streams and other transport inputs. */
+    private static final class XmlInput extends FilterInputStream {
+        private int remaining = CatalogFrames.MAX_BYTES;
+
+        XmlInput(InputStream source) {
+            super(source);
+        }
+
+        @Override public int read() throws IOException {
+            int value = in.read();
+            if (value != -1 && remaining-- == 0) throw invalid();
+            return value;
+        }
+
+        @Override public int read(byte[] buffer, int offset, int count) throws IOException {
+            int actual = in.read(buffer, offset, Math.min(remaining + 1, count));
+            if (actual > remaining) throw invalid();
+            if (actual > 0) remaining -= actual;
+            return actual;
+        }
+
+        @Override public void close() {
+            // The caller owns the stream. Some SAX parsers close inputs before returning.
+        }
     }
 
     private static IOException invalid() {

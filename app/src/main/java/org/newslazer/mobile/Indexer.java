@@ -105,6 +105,7 @@ public final class Indexer {
                 checkInterrupted();
                 HttpURLConnection connection = connections.open(url);
                 try {
+                    NetworkJob.track(connection::disconnect);
                     connection.setConnectTimeout(15000);
                     connection.setReadTimeout(20000);
                     connection.setInstanceFollowRedirects(false);

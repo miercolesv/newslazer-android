@@ -41,7 +41,9 @@ public final class Par2 {
     private static final int MAX_PACKETS = 100000;
     private static final int MAX_FILES = 4000;
     private static final int MAX_SETS = 128;
-    private static final int CHUNK_SIZE = 16 * 1024;
+    private static final int CHUNK_SIZE = 64 * 1024;
+    private static final int MAX_STRIPE_SIZE = 256 * 1024;
+    private static final int STRIPE_MEMORY = 8 * 1024 * 1024;
     private static final long MAX_REPAIR_WORDS = 2L << 30;
     private static final long MAX_FILE_BYTES = 64L << 30;
     private static final long MAX_PAR_BYTES = 8L << 30;
@@ -68,6 +70,28 @@ public final class Par2 {
 
     /** Adds the exact names verified by each completed recovery set to the caller's set. */
     public static int repair(File directory, Set<String> verified) throws IOException {
+        return process(directory, verified, false);
+    }
+
+    /** Returns true when the available metadata cannot establish that all protected files are intact. */
+    static boolean needsRecovery(File directory, Set<String> verified) throws IOException {
+        Set<String> intact = new HashSet<>();
+        try {
+            if (process(directory, intact, true) < 0) return true;
+        } catch (InterruptedIOException cancelled) {
+            throw cancelled;
+        } catch (IOException unavailable) {
+            return true;
+        }
+        verified.addAll(intact);
+        return false;
+    }
+
+    static boolean needsRecovery(File directory) throws IOException {
+        return needsRecovery(directory, new HashSet<>());
+    }
+
+    private static int process(File directory, Set<String> verified, boolean verifyOnly) throws IOException {
         File root = directory.getCanonicalFile();
         File[] entries = root.listFiles();
         if (entries == null) throw invalid("cannot read download directory");
@@ -79,19 +103,22 @@ public final class Par2 {
                 index.scan(entry);
             }
         }
-        if (!index.seenVolume) return 0;
+        if (!index.seenVolume) return verifyOnly ? -1 : 0;
         int repaired = 0;
         boolean foundMain = false;
         for (RecoverySet set : index.sets.values()) {
             if (set.main == null) continue;
             foundMain = true;
-            repaired += repairSet(root, set, verified);
+            int result = repairSet(root, index, set, verified, verifyOnly);
+            if (result < 0) return -1;
+            repaired += result;
         }
         if (!foundMain) throw invalid("no valid main packet in the supplied volumes");
         return repaired;
     }
 
-    private static int repairSet(File root, RecoverySet set, Set<String> verified) throws IOException {
+    private static int repairSet(File root, Index index, RecoverySet set, Set<String> verified,
+                                 boolean verifyOnly) throws IOException {
         ByteBuffer main = littleEndian(set.main);
         if (main.remaining() < 12 || (main.remaining() - 12) % 16 != 0) {
             throw invalid("malformed main packet");
@@ -110,6 +137,7 @@ public final class Par2 {
         byte[] scratch = new byte[CHUNK_SIZE];
         long fileBytes = 0;
         int constantPower = 0;
+        int sliceCount = 0;
         for (int i = 0; i < fileCount; i++) {
             String id = key(take(main, 16));
             Source source = readSource(root, set, id);
@@ -119,7 +147,8 @@ public final class Par2 {
             if (source.size > MAX_FILE_BYTES - fileBytes) throw invalid("protected files are too large");
             fileBytes += source.size;
             long count = source.size == 0 ? 0 : (source.size - 1) / sliceSize + 1;
-            if (count > MAX_SLICES - slices.size()) throw invalid("too many source slices");
+            if (count > MAX_SLICES - sliceCount) throw invalid("too many source slices");
+            sliceCount += (int) count;
             byte[] checksums = set.checksums.get(id);
             if (checksums != null && checksums.length != 16 + count * 20) {
                 throw invalid("wrong slice checksum count");
@@ -129,6 +158,10 @@ public final class Par2 {
             source.intact = source.path.isFile() && source.path.length() == source.size
                     && Arrays.equals(source.digest, digest(source.path, scratch));
             files.add(source);
+            if (verifyOnly) {
+                if (!source.intact) return -1;
+                continue;
+            }
             try (RandomAccessFile input = !source.intact && source.path.isFile()
                     ? new RandomAccessFile(source.path, "r") : null) {
                 for (int part = 0; part < count; part++) {
@@ -149,7 +182,7 @@ public final class Par2 {
                 || (long) missing.size() * slices.size() * (sliceSize / 2) > MAX_REPAIR_WORDS) {
             throw invalid("repair exceeds the mobile processing limit");
         }
-        List<Recovery> recovery = independentRecovery(set, missing, sliceSize);
+        List<Recovery> recovery = independentRecovery(index, set, missing, sliceSize);
         List<Source> staged = new ArrayList<>();
         try {
             for (Source source : files) {
@@ -159,7 +192,7 @@ public final class Par2 {
                 staged.add(source);
                 copyValidSlices(source, slices, scratch);
             }
-            if (!missing.isEmpty()) recover(slices, missing, recovery, sliceSize, scratch);
+            if (!missing.isEmpty()) recover(slices, missing, recovery, sliceSize);
             for (Source source : staged) {
                 if (!Arrays.equals(source.digest, digest(source.staging, scratch))) {
                     throw invalid("reconstructed file did not match its checksum");
@@ -270,25 +303,35 @@ public final class Par2 {
     }
 
     /** Select a full-rank set of recovery rows, even if a subset of exponents is singular. */
-    private static List<Recovery> independentRecovery(RecoverySet set, List<Slice> missing, int size)
+    private static List<Recovery> independentRecovery(Index index, RecoverySet set, List<Slice> missing, int size)
             throws IOException {
         int count = missing.size();
         List<Recovery> selected = new ArrayList<>();
         if (count == 0) return selected;
         int[][] pivots = new int[count][];
         long steps = 0;
-        for (Recovery recovery : set.recovery.values()) {
+        Map<Integer, List<Recovery>> byExponent = index.recoveryBySet.get(set.id);
+        if (byExponent == null) throw invalid("insufficient recovery data for " + count + " missing or damaged slices");
+        for (Map.Entry<Integer, List<Recovery>> candidates : byExponent.entrySet()) {
             checkCancelled();
-            if (recovery.length != size) continue;
             int[] row = new int[count];
-            for (int i = 0; i < count; i++) row[i] = coefficient(missing.get(i), recovery.exponent);
+            for (int i = 0; i < count; i++) row[i] = coefficient(missing.get(i), candidates.getKey());
             for (int col = 0; col < count; col++) {
                 if (row[col] == 0) continue;
                 if (pivots[col] == null) {
-                    int inverse = inverse(row[col]);
-                    for (int i = col; i < count; i++) row[i] = multiply(row[i], inverse);
-                    pivots[col] = row;
-                    selected.add(recovery);
+                    Recovery valid = null;
+                    for (Recovery recovery : candidates.getValue()) {
+                        if (recovery.length == size && index.validate(recovery)) {
+                            valid = recovery;
+                            break;
+                        }
+                    }
+                    if (valid != null) {
+                        int inverse = inverse(row[col]);
+                        for (int i = col; i < count; i++) row[i] = multiply(row[i], inverse);
+                        pivots[col] = row;
+                        selected.add(valid);
+                    }
                     break;
                 }
                 int scale = row[col];
@@ -302,7 +345,7 @@ public final class Par2 {
     }
 
     private static void recover(List<Slice> slices, List<Slice> missing, List<Recovery> recovery,
-                                int size, byte[] scratch) throws IOException {
+                                int size) throws IOException {
         int count = missing.size();
         int[][] missingMatrix = new int[count][count];
         for (int row = 0; row < count; row++) {
@@ -311,12 +354,15 @@ public final class Par2 {
             }
         }
         int[][] inverse = invert(missingMatrix);
-        byte[][] remainders = new byte[count][CHUNK_SIZE];
-        byte[] decoded = new byte[CHUNK_SIZE];
+        // One stripe per recovery row plus the source and decoded buffers.
+        int stripe = Math.min(size, Math.min(MAX_STRIPE_SIZE, (STRIPE_MEMORY / (count + 2)) & ~3));
+        byte[][] remainders = new byte[count][stripe];
+        byte[] scratch = new byte[stripe];
+        byte[] decoded = new byte[stripe];
         try (OpenFiles files = new OpenFiles()) {
-            for (int start = 0; start < size; start += CHUNK_SIZE) {
+            for (int start = 0; start < size; start += stripe) {
                 checkCancelled();
-                int amount = Math.min(CHUNK_SIZE, size - start);
+                int amount = Math.min(stripe, size - start);
                 for (int row = 0; row < count; row++) {
                     Recovery parity = recovery.get(row);
                     RandomAccessFile input = files.open(parity.path, false);
@@ -463,6 +509,8 @@ public final class Par2 {
 
     private static final class Index {
         final Map<String, RecoverySet> sets = new LinkedHashMap<>();
+        final Map<String, TreeMap<Integer, List<Recovery>>> recoveryBySet = new HashMap<>();
+        final byte[] buffer = new byte[CHUNK_SIZE];
         boolean seenVolume;
         int packets;
         long metadataBytes;
@@ -476,7 +524,6 @@ public final class Par2 {
                 scannedBytes += end;
                 if (scannedBytes > MAX_PAR_BYTES) throw invalid("too much parity data");
                 byte[] header = new byte[HEADER_SIZE];
-                byte[] buffer = new byte[CHUNK_SIZE];
                 long offset = 0;
                 while (offset <= end - HEADER_SIZE) {
                     checkCancelled();
@@ -495,29 +542,36 @@ public final class Par2 {
                         continue;
                     }
                     int bodyLength = (int) (size - HEADER_SIZE);
-                    hashedBytes += bodyLength;
-                    if (hashedBytes > MAX_PAR_BYTES * 2) throw invalid("too many overlapping packets");
-                    boolean parity = type.equals("PAR 2.0\0RecvSlic");
-                    if (parity && bodyLength < 4) {
+                    String setId = key(Arrays.copyOfRange(header, 32, 48));
+                    byte[] expected = Arrays.copyOfRange(header, 16, 32);
+                    if (type.equals("PAR 2.0\0RecvSlic")) {
+                        if (bodyLength > 4) {
+                            int exponent = Integer.reverseBytes(input.readInt());
+                            Recovery candidate = new Recovery(file, offset + HEADER_SIZE + 4,
+                                    bodyLength - 4, exponent, expected);
+                            // Verify packets with an unexpected boundary before skipping their body.
+                            if (offset + size <= end - HEADER_SIZE
+                                    && !packetStartsAt(input, offset + size) && !validate(candidate)) {
+                                offset = nextPacket(input, offset + 1, end, buffer);
+                                continue;
+                            }
+                            if (exponent >= 0 && exponent <= WORD_ORDER) {
+                                recoveryBySet.computeIfAbsent(setId, ignored -> new TreeMap<>())
+                                        .computeIfAbsent(exponent % WORD_ORDER, ignored -> new ArrayList<>())
+                                        .add(candidate);
+                            }
+                        }
                         offset += size;
                         continue;
                     }
-                    byte[] data = new byte[parity ? 4 : bodyLength];
+                    accountHashing(bodyLength);
+                    byte[] data = new byte[bodyLength];
                     input.readFully(data);
                     MessageDigest hash = md5();
                     hash.update(header, 32, 32);
                     hash.update(data);
-                    int remaining = bodyLength - data.length;
-                    while (remaining > 0) {
-                        checkCancelled();
-                        int count = Math.min(buffer.length, remaining);
-                        input.readFully(buffer, 0, count);
-                        hash.update(buffer, 0, count);
-                        remaining -= count;
-                    }
-                    if (Arrays.equals(hash.digest(), Arrays.copyOfRange(header, 16, 32))) {
-                        add(type, key(Arrays.copyOfRange(header, 32, 48)), data,
-                                file, offset + HEADER_SIZE + 4, bodyLength - 4);
+                    if (Arrays.equals(hash.digest(), expected)) {
+                        add(type, setId, data);
                         offset += size;
                     } else {
                         offset = nextPacket(input, offset + 1, end, buffer);
@@ -526,20 +580,44 @@ public final class Par2 {
             }
         }
 
-        private void add(String type, String setId, byte[] data, File file, long offset, int size)
-                throws IOException {
+        private static boolean packetStartsAt(RandomAccessFile file, long offset) throws IOException {
+            file.seek(offset);
+            for (byte value : MAGIC) if (file.read() != (value & 255)) return false;
+            return true;
+        }
+
+        boolean validate(Recovery candidate) throws IOException {
+            checkCancelled();
+            accountHashing((long) candidate.length + 36);
+            MessageDigest hash = md5();
+            try (RandomAccessFile input = new RandomAccessFile(candidate.path, "r")) {
+                // Hash set ID, type, exponent and data, starting just after the packet checksum.
+                input.seek(candidate.offset - 36);
+                int remaining = candidate.length + 36;
+                while (remaining > 0) {
+                    checkCancelled();
+                    int count = Math.min(buffer.length, remaining);
+                    input.readFully(buffer, 0, count);
+                    hash.update(buffer, 0, count);
+                    remaining -= count;
+                }
+            }
+            return MessageDigest.isEqual(hash.digest(), candidate.expected);
+        }
+
+        private void accountHashing(long bytes) throws IOException {
+            hashedBytes += bytes;
+            if (hashedBytes > MAX_PAR_BYTES * 2) throw invalid("too many overlapping packets");
+        }
+
+        private void add(String type, String setId, byte[] data) throws IOException {
             RecoverySet set = sets.get(setId);
             if (set == null) {
                 if (sets.size() >= MAX_SETS) throw invalid("too many recovery sets");
-                set = new RecoverySet();
+                set = new RecoverySet(setId);
                 sets.put(setId, set);
             }
-            if (type.equals("PAR 2.0\0RecvSlic")) {
-                int exponent = littleEndian(data).getInt();
-                if (exponent >= 0 && exponent <= WORD_ORDER && size > 0) {
-                    set.recovery.putIfAbsent(exponent % WORD_ORDER, new Recovery(file, offset, size, exponent));
-                }
-            } else if (type.equals("PAR 2.0\0Main\0\0\0\0")) {
+            if (type.equals("PAR 2.0\0Main\0\0\0\0")) {
                 if (set.main != null && !Arrays.equals(set.main, data)) throw invalid("conflicting main packets");
                 if (set.main == null) {
                     recordMetadata(data.length);
@@ -605,7 +683,9 @@ public final class Par2 {
         byte[] main;
         final Map<String, byte[]> descriptions = new HashMap<>();
         final Map<String, byte[]> checksums = new HashMap<>();
-        final Map<Integer, Recovery> recovery = new TreeMap<>();
+        final String id;
+
+        RecoverySet(String id) { this.id = id; }
     }
 
     private static final class Source {
@@ -645,12 +725,14 @@ public final class Par2 {
         final long offset;
         final int length;
         final int exponent;
+        final byte[] expected;
 
-        Recovery(File path, long offset, int length, int exponent) {
+        Recovery(File path, long offset, int length, int exponent, byte[] expected) {
             this.path = path;
             this.offset = offset;
             this.length = length;
             this.exponent = exponent;
+            this.expected = expected;
         }
     }
 

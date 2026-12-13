@@ -123,6 +123,7 @@ public final class Packed {
     private static final class Extraction {
         final File directory;
         final List<Path> created = new ArrayList<>();
+        final Map<String, Integer> nextSuffix = new HashMap<>();
         final byte[] buffer = new byte[MAX_BUFFER];
         long bytes;
         int blocks;
@@ -152,13 +153,16 @@ public final class Packed {
             boolean hasExtension = dot > 0 && name.length() - dot <= 32;
             String prefix = hasExtension ? name.substring(0, dot) : name;
             String extension = hasExtension ? name.substring(dot) : "";
-            for (int i = 0; i <= MAX_ENTRIES; i++) {
+            int start = nextSuffix.getOrDefault(name, 0);
+            for (int i = start; i <= MAX_ENTRIES; i++) {
+                checkInterrupted();
                 String candidate = i == 0 ? name : prefix + " (" + i + ")" + extension;
                 Path path = new File(directory, candidate).toPath();
                 try {
                     OutputStream out = Files.newOutputStream(path, StandardOpenOption.CREATE_NEW,
                             StandardOpenOption.WRITE);
                     created.add(path);
+                    nextSuffix.put(name, i + 1);
                     return new BufferedOutputStream(out, MAX_BUFFER);
                 } catch (java.nio.file.FileAlreadyExistsException ignored) {
                     // Another extracted entry already uses that name.

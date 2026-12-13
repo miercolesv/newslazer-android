@@ -54,52 +54,63 @@ public final class HeaderSearch {
         if (selected.isEmpty() || selected.size() > MAX_GROUPS) {
             throw new IOException("Choose up to eight newsgroups to search.");
         }
-        List<IndexedPosting> indexed = new ArrayList<>();
-        int groupCount = 0;
+        List<Index> parts = new ArrayList<>();
         for (String group : selected) {
             checkCancelled();
             progress.accept(group);
-            List<Nntp.Article> articles;
-            try {
-                articles = client.articles(group, OVERVIEW_LIMIT);
-            } catch (Nntp.GroupUnavailableException missing) {
+            Index part = buildGroup(client, group);
+            if (part != null) parts.add(part);
+        }
+        return combine(parts);
+    }
+
+    static Index buildGroup(Nntp client, String group) throws IOException {
+        List<Nntp.Article> articles;
+        try {
+            articles = client.articles(group, OVERVIEW_LIMIT);
+        } catch (Nntp.GroupUnavailableException missing) {
+            return null;
+        }
+        List<IndexedPosting> indexed = new ArrayList<>();
+        Map<List<String>, Posting> postings = new LinkedHashMap<>();
+        for (Nntp.Article article : articles) {
+            checkCancelled();
+            if (!article.references.isEmpty() || article.subject.length() > 2048
+                    || article.from.isEmpty() || article.from.length() > 1024
+                    || article.date.length() > 128) {
                 continue;
             }
-            groupCount++;
-            Map<List<String>, Posting> postings = new LinkedHashMap<>();
-            for (Nntp.Article article : articles) {
-                checkCancelled();
-                if (!article.references.isEmpty() || article.subject.length() > 2048
-                        || article.from.isEmpty() || article.from.length() > 1024
-                        || article.date.length() > 128) {
-                    continue;
-                }
-                Subject subject = Subject.parse(article.subject);
-                if (subject == null) continue;
-                // Exact subject prefix and sender are scoped to one newsgroup.
-                // Without this isolation, similarly named files can be mixed.
-                List<String> identity = java.util.Arrays.asList(
-                        subject.prefix, article.from, subject.layout, String.valueOf(subject.total));
-                Posting posting = postings.get(identity);
-                if (posting == null) {
-                    posting = new Posting(subject.prefix, subject.name, subject.total, article.date);
-                    postings.put(identity, posting);
-                }
-                posting.add(subject.part, article);
+            Subject subject = Subject.parse(article.subject);
+            if (subject == null) continue;
+            // Exact subject prefix and sender are scoped to one newsgroup.
+            // Without this isolation, similarly named files can be mixed.
+            List<String> identity = java.util.Arrays.asList(
+                    subject.prefix, article.from, subject.layout, String.valueOf(subject.total));
+            Posting posting = postings.get(identity);
+            if (posting == null) {
+                posting = new Posting(subject.prefix, subject.name, subject.total, article.date);
+                postings.put(identity, posting);
             }
-            for (Posting posting : postings.values()) {
-                checkCancelled();
-                List<String> ids = posting.completeIds();
-                if (ids != null) {
-                    Nzb.Entry entry = Nzb.fromHeaders(posting.name, ids);
-                    indexed.add(new IndexedPosting(posting.prefix.toLowerCase(Locale.ROOT), entry));
-                }
+            posting.add(subject.part, article);
+        }
+        for (Posting posting : postings.values()) {
+            checkCancelled();
+            List<String> ids = posting.completeIds();
+            if (ids != null) {
+                Nzb.Entry entry = Nzb.fromHeaders(posting.name, ids);
+                indexed.add(new IndexedPosting(posting.prefix.toLowerCase(Locale.ROOT), entry));
             }
         }
-        if (groupCount == 0) {
+        return new Index(1, indexed);
+    }
+
+    static Index combine(List<Index> parts) throws IOException {
+        if (parts.isEmpty()) {
             throw new IOException("None of the selected newsgroups are available on this server.");
         }
-        return new Index(groupCount, indexed);
+        List<IndexedPosting> indexed = new ArrayList<>();
+        for (Index part : parts) indexed.addAll(part.postings);
+        return new Index(parts.size(), indexed);
     }
 
     private static String[] searchWords(String query) throws IOException {

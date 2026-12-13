@@ -1,6 +1,6 @@
 # Check an Eweka connection
 
-Use JDK 17 and run these commands from the project root. The first command compiles the Java checks. The second runs the diagnostic with simulated replies and requires no account.
+Use JDK 21 and run these commands from the project root. The first command compiles the Java checks. The second runs the diagnostic with simulated replies and requires no account.
 
 ```powershell
 .\gradlew.bat compileJvmChecks

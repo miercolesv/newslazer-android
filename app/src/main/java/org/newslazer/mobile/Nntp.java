@@ -42,6 +42,8 @@ public final class Nntp implements Closeable {
     private String selectedGroup;
     private volatile boolean closed;
 
+    boolean isClosed() { return closed; }
+
     public Nntp(String host, int port, String user, String password) throws IOException {
         this(connectTls(host, port), user, password);
         reconnect = () -> {
@@ -95,11 +97,13 @@ public final class Nntp implements Closeable {
         String hostname = host.trim();
         Socket transport = new Socket();
         try {
+            NetworkJob.track(transport);
             transport.connect(new InetSocketAddress(hostname, port), CONNECT_TIMEOUT_MS);
             checkInterrupted();
             transport.setSoTimeout(READ_TIMEOUT_MS);
             SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
             SSLSocket tls = (SSLSocket) factory.createSocket(transport, hostname, port, true);
+            NetworkJob.track(tls);
             tls.setSoTimeout(READ_TIMEOUT_MS);
             SSLParameters parameters = tls.getSSLParameters();
             parameters.setEndpointIdentificationAlgorithm("HTTPS");
@@ -159,11 +163,11 @@ public final class Nntp implements Closeable {
         }
         require("List newsgroups", reply, 215);
         List<String> result = new ArrayList<>();
-        readBlock(MAX_GROUP_LIST_BYTES, (line, start) -> {
+        readBlock(MAX_GROUP_LIST_BYTES, (line, start, length) -> {
             if (result.size() >= MAX_GROUP_RESULTS) {
                 return;
             }
-            String row = new String(line, start, line.length - start, StandardCharsets.US_ASCII);
+            String row = new String(line, start, length, StandardCharsets.US_ASCII);
             int space = row.indexOf(' ');
             if (space > 0) {
                 String name = row.substring(0, space);
@@ -237,8 +241,8 @@ public final class Nntp implements Closeable {
             return result;
         }
         require("Read article headers", reply, 224);
-        readBlock(MAX_OVERVIEW_BYTES, (line, start) -> {
-            String[] fields = decodeText(line, start).split("\\t", 7);
+        readBlock(MAX_OVERVIEW_BYTES, (line, start, length) -> {
+            String[] fields = decodeText(line, start, length).split("\\t", 7);
             if (fields.length < 4 || result.size() >= Math.min(MAX_ARTICLES, limit)) {
                 return;
             }
@@ -263,7 +267,7 @@ public final class Nntp implements Closeable {
         }
         require("Open article", command("BODY " + number), 222);
         StringBuilder text = new StringBuilder();
-        readBlock(MAX_TEXT_BYTES, (line, start) -> text.append(decodeText(line, start)).append('\n'));
+        readBlock(MAX_TEXT_BYTES, (line, start, length) -> text.append(decodeText(line, start, length)).append('\n'));
         return text.toString();
     }
 
@@ -280,10 +284,9 @@ public final class Nntp implements Closeable {
             throw new ArticleUnavailableException(reply.code);
         }
         require("Read download segment", reply, 222);
-        readBlock(MAX_BINARY_BYTES, (line, start) -> {
-            out.write(line, start, line.length - start);
-            out.write('\r');
-            out.write('\n');
+        readBlock(MAX_BINARY_BYTES, (line, start, length) -> {
+            // The borrowed line slice includes its original CRLF in the reader buffer.
+            out.write(line, start, length + 2);
         });
     }
 
@@ -355,8 +358,8 @@ public final class Nntp implements Closeable {
     }
 
     private Response response() throws IOException {
-        byte[] bytes = readLine();
-        String line = new String(bytes, StandardCharsets.US_ASCII);
+        int length = input.next();
+        String line = new String(input.buffer, input.lineStart, length, StandardCharsets.US_ASCII);
         if (!line.matches("[1-5][0-9]{2}(?: .*)?")) {
             throw new IOException("The server returned an invalid NNTP response.");
         }
@@ -381,10 +384,11 @@ public final class Nntp implements Closeable {
     private static final class LineReader {
         final InputStream source;
         final byte[] buffer = new byte[MAX_LINE_BYTES + 2];
-        int start, end;
+        int start, end, lineStart;
         LineReader(InputStream source) { this.source = source; }
 
-        byte[] next() throws IOException {
+        // The returned slice is valid until the next call.
+        int next() throws IOException {
             checkInterrupted();
             int scan = start;
             while (true) {
@@ -393,9 +397,9 @@ public final class Nntp implements Closeable {
                     if (buffer[scan] == '\r') {
                         if (scan + 1 == end) break;
                         if (buffer[scan+1] != '\n') throw new IOException("The server sent an invalid NNTP line ending.");
-                        byte[] line = java.util.Arrays.copyOfRange(buffer, start, scan);
+                        lineStart = start;
                         start = scan + 2;
-                        return line;
+                        return scan - lineStart;
                     }
                     scan++;
                 }
@@ -414,8 +418,6 @@ public final class Nntp implements Closeable {
         }
     }
 
-    private byte[] readLine() throws IOException { return input.next(); }
-
     private static void checkInterrupted() throws InterruptedIOException {
         if (Thread.currentThread().isInterrupted()) {
             throw new InterruptedIOException("NNTP request cancelled.");
@@ -426,16 +428,21 @@ public final class Nntp implements Closeable {
         int consumed = 0;
         try {
             while (true) {
-                byte[] line = readLine();
-                if (line.length == 1 && line[0] == '.') {
+                int length = input.next();
+                byte[] line = input.buffer;
+                int start = input.lineStart;
+                if (length == 1 && line[start] == '.') {
                     return;
                 }
-                consumed += line.length + 2;
+                consumed += length + 2;
                 if (consumed > limit) {
                     throw new IOException("The server response exceeded the size limit.");
                 }
-                int start = line.length > 1 && line[0] == '.' && line[1] == '.' ? 1 : 0;
-                receiver.accept(line, start);
+                if (length > 1 && line[start] == '.' && line[start + 1] == '.') {
+                    start++;
+                    length--;
+                }
+                receiver.accept(line, start, length);
             }
         } catch (IOException failure) {
             closeAfterFailure(failure);
@@ -443,8 +450,7 @@ public final class Nntp implements Closeable {
         }
     }
 
-    private static String decodeText(byte[] line, int start) {
-        int size = line.length - start;
+    private static String decodeText(byte[] line, int start, int size) {
         try {
             return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(line, start, size))
                     .toString();
@@ -470,7 +476,7 @@ public final class Nntp implements Closeable {
     }
 
     private interface LineReceiver {
-        void accept(byte[] line, int start) throws IOException;
+        void accept(byte[] line, int start, int length) throws IOException;
     }
 
     private static final class Response {

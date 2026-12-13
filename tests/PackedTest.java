@@ -23,6 +23,7 @@ public final class PackedTest {
         try {
             split7z(root);
             storedRar4(root);
+            repeatedFlatNames(root);
             splitRar5(root);
             damagedRar(root);
             canceled(root);
@@ -59,6 +60,27 @@ public final class PackedTest {
         check(Packed.extract(in.toFile(), out.toFile()) == 1, "RAR4 result count");
         check(Arrays.equals(PAYLOAD, Files.readAllBytes(out.resolve("fixture.bin"))), "RAR4 bytes");
         check(Arrays.equals(archived, Files.readAllBytes(archive)), "RAR4 source preserved");
+    }
+
+    private static void repeatedFlatNames(Path root) throws IOException {
+        Path in = Files.createDirectory(root.resolve("duplicate-rar"));
+        Path out = Files.createDirectory(root.resolve("duplicate-rar-output"));
+        Files.write(out.resolve("fixture.bin"), new byte[]{100});
+        Files.write(out.resolve("fixture (2).bin"), new byte[]{101});
+        int count = 64;
+        for (int i = 0; i < count; i++) {
+            byte[] data = {(byte) i};
+            Files.write(in.resolve("fixture-" + (100 + i) + ".rar"), rar4(data, checksum(data)));
+        }
+
+        check(Packed.extract(in.toFile(), out.toFile()) == count, "all RAR duplicates extracted");
+        check(Arrays.equals(new byte[]{100}, Files.readAllBytes(out.resolve("fixture.bin"))), "base preserved");
+        check(Arrays.equals(new byte[]{101}, Files.readAllBytes(out.resolve("fixture (2).bin"))), "suffix preserved");
+        for (int i = 0; i < count; i++) {
+            int suffix = i == 0 ? 1 : i + 2;
+            Path extracted = out.resolve("fixture (" + suffix + ").bin");
+            check(Arrays.equals(new byte[]{(byte) i}, Files.readAllBytes(extracted)), "RAR duplicate bytes");
+        }
     }
 
     private static void splitRar5(Path root) throws IOException {

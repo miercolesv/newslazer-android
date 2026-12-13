@@ -3,7 +3,7 @@ param(
     [string] $SdkRoot,
     [string] $JavaHome,
     [string] $BuildToolsVersion,
-    [int] $CompileSdk = 34
+    [int] $CompileSdk
 )
 
 $ErrorActionPreference = 'Stop'
@@ -51,7 +51,15 @@ if (-not $BuildToolsVersion) {
         Select-Object -First 1 -ExpandProperty Name
 }
 $BuildTools = "$SdkRoot\build-tools\$BuildToolsVersion"
+$Module = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'app\build.gradle'))
+if (!$CompileSdk) {
+    $CompileSdk = [regex]::Match($Module, '(?m)^\s*compileSdk\s+(\d+)\s*$').Groups[1].Value
+    if (!$CompileSdk) { throw 'Expected literal compileSdk in app/build.gradle.' }
+}
 $PlatformJar = "$SdkRoot\platforms\android-$CompileSdk\android.jar"
+if (!(Test-Path -LiteralPath $PlatformJar)) {
+    $PlatformJar = "$SdkRoot\platforms\android-$CompileSdk.0\android.jar"
+}
 foreach ($required in @(
     $PlatformJar, "$BuildTools\aapt2.exe", "$BuildTools\zipalign.exe",
     "$BuildTools\lib\d8.jar", "$BuildTools\lib\apksigner.jar"
@@ -64,11 +72,13 @@ foreach ($required in @(
 $Main = Join-Path $PSScriptRoot 'app\src\main'
 $Manifest = Join-Path $Main 'AndroidManifest.xml'
 [xml] $ManifestXml = [IO.File]::ReadAllText($Manifest)
-$MinSdk = $ManifestXml.manifest.'uses-sdk'.GetAttribute(
-    'minSdkVersion', 'http://schemas.android.com/apk/res/android'
-)
-if ($MinSdk -notmatch '^\d+$') {
-    throw 'Set a numeric android:minSdkVersion in AndroidManifest.xml.'
+# AGP 9 requires the SDK levels in the module DSL. Pass those values to aapt2 too.
+
+$MinSdk = [regex]::Match($Module, '(?m)^\s*minSdk\s+(\d+)\s*$').Groups[1].Value
+$TargetSdk = [regex]::Match($Module, '(?m)^\s*targetSdk\s+(\d+)\s*$').Groups[1].Value
+$ApplicationId = [regex]::Match($Module, "(?m)^\s*applicationId\s+'([^']+)'\s*$").Groups[1].Value
+if (!$MinSdk -or !$TargetSdk -or !$ApplicationId) {
+    throw 'Expected literal minSdk, targetSdk and applicationId in app/build.gradle.'
 }
 
 $Build = Join-Path $PSScriptRoot 'build'
@@ -90,8 +100,12 @@ try {
     Invoke-BuildTool "$BuildTools\aapt2.exe" @(
         'compile', '--dir', "$Main\res", '-o', $CompiledResources
     )
+    $ManifestXml.manifest.SetAttribute("package", $ApplicationId)
+    $Manifest = Join-Path $Work "AndroidManifest.xml"
+    $ManifestXml.Save($Manifest)
     $LinkArguments = @(
         'link', '-o', $UnsignedApk, '-I', $PlatformJar, '--manifest', $Manifest,
+        '--min-sdk-version', $MinSdk, '--target-sdk-version', $TargetSdk,
         '--java', $Generated
     )
     if (Test-Path -LiteralPath "$Main\assets" -PathType Container) {

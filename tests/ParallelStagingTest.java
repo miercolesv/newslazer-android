@@ -26,6 +26,8 @@ public final class ParallelStagingTest {
             assemblesOutOfOrder(Files.createDirectory(root.resolve("order")).toFile());
             cancelsAfterFailure(Files.createDirectory(root.resolve("failure")).toFile());
             cancelsWorkers(Files.createDirectory(root.resolve("cancel")).toFile());
+            retriesSpilledPart(Files.createDirectory(root.resolve("spill")).toFile());
+            resumesValidatedRanges(Files.createDirectory(root.resolve("resume")));
         } finally {
             clean(root.toFile());
         }
@@ -157,6 +159,85 @@ public final class ParallelStagingTest {
         } finally {
             release.countDown();
             caller.interrupt();
+        }
+    }
+
+    private static void retriesSpilledPart(File directory) throws Exception {
+        int size = 1024 * 1024 + 128;
+        byte[] line = new byte[130];
+        Arrays.fill(line, (byte)'A');
+        line[128] = '\r';
+        line[129] = '\n';
+        AtomicInteger attempts = new AtomicInteger();
+        Staging.Result result = Staging.receiveFile(directory, entry(1), (id, out) -> {
+            out.write(("=ybegin line=128 size=" + size + " name=spill.bin\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            for (int i = 0; i < size / 128; i++) out.write(line);
+            if (attempts.getAndIncrement() == 0) {
+                throw new NntpPool.PartialTransferException(new java.io.EOFException("Truncated article"));
+            }
+            out.write(("=yend size=" + size + "\r\n").getBytes(StandardCharsets.US_ASCII));
+        }, count -> {}, 2);
+        check(attempts.get() == 2 && result.complete, "Spilled segment was not retried cleanly");
+        byte[] actual = Files.readAllBytes(result.file.toPath());
+        byte[] expected = new byte[size];
+        Arrays.fill(expected, (byte)('A' - 42));
+        check(Arrays.equals(actual, expected), "Spill retry wrote incorrect bytes");
+        check(Arrays.equals(directory.list(), new String[] {"spill.bin"}), "Spill file remained");
+    }
+
+    private static void resumesValidatedRanges(Path base) throws Exception {
+        File directory = Files.createDirectory(base.resolve("incoming")).toFile();
+        File checkpoint = base.resolve("state").resolve("item-1").toFile();
+        Nzb.Entry item = entry(3);
+        java.util.concurrent.ExecutorService workers = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            try {
+                Staging.receiveFile(directory, item, (id, out) -> {
+                    int part = number(id);
+                    out.write(encoded(3, part, part, part, 'A' + part - 1, null));
+                }, count -> {
+                    if (count == 2) throw new InterruptedIOException("Simulated interruption");
+                }, 1, workers, checkpoint);
+                throw new AssertionError("Expected the first attempt to stop");
+            } catch (InterruptedIOException expected) {
+                check(!workers.isShutdown(), "Shared executor was stopped by one entry");
+            }
+            File backing = new File(directory, "actual.bin");
+            try (java.io.RandomAccessFile data = new java.io.RandomAccessFile(backing, "rw")) {
+                data.seek(1);
+                data.write('X');
+            }
+            try (java.io.FileOutputStream torn = new java.io.FileOutputStream(checkpoint, true)) {
+                torn.write(new byte[] {1, 2, 3});
+            }
+            List<Integer> fetched = new ArrayList<>();
+            Staging.Result result = Staging.receiveFile(directory, item, (id, out) -> {
+                int part = number(id);
+                fetched.add(part);
+                out.write(encoded(3, part, part, part, 'A' + part - 1, null));
+            }, count -> {}, 1, workers, checkpoint);
+            check(fetched.equals(Arrays.asList(2, 3)), "Resume did not skip exactly the trusted range");
+            check(result.complete, "Resumed entry was incomplete");
+            check(Arrays.equals(Files.readAllBytes(result.file.toPath()), new byte[] {'A', 'B', 'C'}),
+                    "Resumed data did not match");
+            check(Staging.receiveFile(directory, item, (id, out) -> {
+                throw new AssertionError("Verified data was fetched again");
+            }, count -> {}, 1, workers, checkpoint).complete, "Completed checkpoint could not be reused");
+
+            try {
+                Staging.receiveFile(directory, entry(1), (id, out) -> {
+                    out.write(encoded(1, 1, 1, 1, 'Z', null));
+                }, count -> {}, 1, workers, base.resolve("state").resolve("item-2").toFile());
+                throw new AssertionError("Duplicate output path was accepted");
+            } catch (IOException expected) {
+                check(expected.getMessage().contains("Duplicate"), "Unexpected collision error: " + expected);
+            }
+            check(Arrays.equals(Files.readAllBytes(result.file.toPath()), new byte[] {'A', 'B', 'C'}),
+                    "Duplicate output path overwrote existing data");
+        } finally {
+            workers.shutdownNow();
+            check(workers.awaitTermination(5, TimeUnit.SECONDS), "Shared executor failed to terminate");
         }
     }
 

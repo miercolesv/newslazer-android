@@ -16,8 +16,32 @@ public final class NntpTest {
         rejectCommandInjection();
         rejectTruncatedBody();
         rejectOversizedLine();
+        binaryAcrossReaderBoundaries();
         hideRejectedCredentials();
         System.out.println("NNTP tests passed.");
+    }
+
+    private static void binaryAcrossReaderBoundaries() throws IOException {
+        // A maximum-length line must survive compaction and a split CRLF.
+        char[] chars = new char[64 * 1024];
+        Arrays.fill(chars, 'A');
+        String line = new String(chars);
+        String replies = "200 Ready\r\n222 Body\r\n" + line + "\r\n..\r\n\r\n.\r\n"
+                + "222 Body\r\nnext\r\n.\r\n";
+        ByteArrayInputStream input = new ByteArrayInputStream(
+                replies.getBytes(StandardCharsets.US_ASCII)) {
+            @Override public synchronized int read(byte[] bytes, int offset, int length) {
+                return super.read(bytes, offset, Math.min(37, length));
+            }
+        };
+        try (Nntp client = new Nntp(() -> {}, input, new ByteArrayOutputStream(), "", "")) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            client.binary("first@local", out);
+            equal(line + "\r\n.\r\n\r\n", out.toString("US-ASCII"));
+            out.reset();
+            client.binary("next@local", out);
+            equal("next\r\n", out.toString("US-ASCII"));
+        }
     }
 
     private static void reconnectOverview() throws IOException {

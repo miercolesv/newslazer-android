@@ -24,6 +24,7 @@ public final class MainActivity extends Activity {
     private int ink, accent, muted, selection, surface;
     private LinearLayout shell, navigation, banner;
     private int destination;
+    private int navigationWidth=-1;
     private LinearLayout root, content;
     private TextView status;
     private ProgressBar spinner;
@@ -50,6 +51,8 @@ public final class MainActivity extends Activity {
     private List<Nzb.Entry> entries;
     private final Set<Nzb.Entry> saved=new HashSet<>();
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final BrowseSession browse=new BrowseSession();
+    private NetworkJob networkJob;
     private Future<?> job;
     private volatile int generation;
 
@@ -111,10 +114,19 @@ public final class MainActivity extends Activity {
             boolean compact=getResources().getConfiguration().screenHeightDp<480;
             banner.setVisibility(typing || compact?View.GONE:View.VISIBLE);
         });
+        if(Build.VERSION.SDK_INT>=35){
+            shell.setOnApplyWindowInsetsListener((view,insets)->{
+                Insets safe=insets.getInsets(WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                view.setPadding(safe.left,safe.top,safe.right,safe.bottom);
+                return insets;
+            });
+        }
         setContentView(shell);
         idle();
         boolean showDownloads="SHOW_DOWNLOADS".equals(getIntent().getAction());
         if(showDownloads)downloads(); else account();
+        TransferService.restore(getApplicationContext());
         restoreLogin();
     }
 
@@ -238,7 +250,11 @@ public final class MainActivity extends Activity {
         return e;
     }
     private void screen(int index,String message){
-        page=index>=3?index+2:index;
+        if(index!=4){
+            renderSavedFiles=null;
+            noSavedFiles=null;
+        }
+        page=index>=3?index+2:index; updateBackHandler();
         transferStatus.setVisibility(index!=4 && TransferService.active()?View.VISIBLE:View.GONE);
         stopTransfer.setVisibility(index!=4 && TransferService.active()?View.VISIBLE:View.GONE);
         content.removeAllViews();
@@ -246,7 +262,10 @@ public final class MainActivity extends Activity {
         selectDestination(index);
     }
     private void selectDestination(int index){
+        int width=getResources().getConfiguration().screenWidthDp;
+        if(destination==index && navigationWidth==width && navigation.getChildCount()>0)return;
         destination=index;
+        navigationWidth=width;
         navigation.removeAllViews();
         boolean rail=navigation.getOrientation()==LinearLayout.VERTICAL;
         String[] names={"Account","Groups","Files","Search","Downloads"};
@@ -266,7 +285,7 @@ public final class MainActivity extends Activity {
             icon.setColorFilter(selected?accent:muted);
             icon.setScaleType(ImageView.ScaleType.CENTER);
             if(selected)icon.setBackground(shape(selection,20));
-            tab.addView(icon,dp(Math.min(62,getResources().getConfiguration().screenWidthDp/5-4)),dp(32));
+            tab.addView(icon,dp(Math.max(0,Math.min(62,width/5-4))),dp(32));
             TextView name=label(names[i],12,selected?ink:muted);
             name.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
             name.setPadding(0,dp(3),0,0);
@@ -396,6 +415,9 @@ public final class MainActivity extends Activity {
         });
     }
     private void resetAccountViews(){
+        browse.reset();
+        TransferService.forgetCompleted();
+        handledCompletion=Collections.emptySet();
         catalogResults=null; catalogText=catalogPin=""; recentIndex=null;
         indexedGroups=Collections.emptyList(); indexer=null; results=null; localResults=null;
         apiUrl=groupNames=searchText=query=""; matches=null; articles=null; entries=null; releaseTitle="";
@@ -462,17 +484,8 @@ public final class MainActivity extends Activity {
             public void open(Nntp.Article a){
                 online("Reading article…",client->{
                     String text=client.body(group,a.number);
-                    return ()->{
-                        screen(1,group);
-                        content.addView(button("‹ Articles",v->overview()));
-                        ScrollView scroll=new ScrollView(MainActivity.this);
-                        LinearLayout panel=column();
-                        panel.addView(label(a.subject,21,ink)); panel.addView(label(detail(a),13,accent));
-                        TextView body=label(text,16,ink);
-                        body.setTextIsSelectable(true); panel.addView(body);
-                        scroll.addView(panel); content.addView(scroll);
-                        page=4;
-                    };
+                    List<String> pages=articlePages(text);
+                    return ()->showArticle(a,pages,0);
                 });
             }
         });
@@ -487,7 +500,55 @@ public final class MainActivity extends Activity {
                 adapter.notifyDataSetChanged();
             }
         });
-        page=3;
+        page=3; updateBackHandler();
+    }
+    private static List<String> articlePages(String text){
+        final int pageSize=16*1024;
+        List<String> pages=new ArrayList<>();
+        if(text.isEmpty())pages.add("");
+        for(int start=0;start<text.length();){
+            int end=Math.min(start+pageSize,text.length());
+            if(end<text.length()){
+                int newline=text.lastIndexOf('\n',end-1);
+                if(newline>=start+pageSize/2)end=newline+1;
+                else if(Character.isHighSurrogate(text.charAt(end-1)))end--;
+            }
+            pages.add(text.substring(start,end));
+            start=end;
+        }
+        return pages;
+    }
+    private void showArticle(Nntp.Article article,List<String> pages,int index){
+        screen(1,group);
+        content.addView(button("‹ Articles",v->overview()));
+        if(pages.size()>1){
+            LinearLayout controls=row();
+            Button previous=button("Previous",v->showArticle(article,pages,index-1));
+            previous.setEnabled(index>0);
+            controls.addView(previous,weight());
+            TextView counter=label((index+1)+" / "+pages.size(),14,muted);
+            counter.setGravity(Gravity.CENTER);
+            controls.addView(counter,weight());
+            Button next=button("Next",v->showArticle(article,pages,index+1));
+            next.setEnabled(index+1<pages.size());
+            controls.addView(next,weight());
+            content.addView(controls);
+        }
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout panel=column();
+        panel.addView(label(article.subject,21,ink));
+        panel.addView(label(article.from+" · "+article.date,13,accent));
+        TextView body=label(pages.get(index),16,ink);
+        body.setTextIsSelectable(true);
+        panel.addView(body);
+        scroll.addView(panel);
+        content.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        page=4;
+        updateBackHandler();
+    }
+    private static final class ListRow {
+        final TextView title, subtitle;
+        ListRow(TextView title,TextView subtitle){this.title=title;this.subtitle=subtitle;}
     }
     private interface Rows<T>{
         String title(T item);
@@ -512,16 +573,26 @@ public final class MainActivity extends Activity {
             public long getItemId(int i){return i;}
             public View getView(int i,View old,ViewGroup parent){
                 T item=items.get(i);
-                LinearLayout panel=column();
-                panel.setBackground(shape(surface,18));
-                panel.setPadding(dp(16),dp(8),dp(16),dp(8));
-                TextView title=label(rows.title(item,i),17,ink);
-                title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-                title.setMaxLines(3); title.setEllipsize(TextUtils.TruncateAt.END);
-                panel.addView(title);
+                if(old==null){
+                    LinearLayout panel=column();
+                    panel.setBackground(shape(surface,18));
+                    panel.setPadding(dp(16),dp(8),dp(16),dp(8));
+                    TextView title=label("",17,ink);
+                    title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+                    title.setMaxLines(3);
+                    title.setEllipsize(TextUtils.TruncateAt.END);
+                    panel.addView(title);
+                    TextView subtitle=label("",13,accent);
+                    panel.addView(subtitle);
+                    panel.setTag(new ListRow(title,subtitle));
+                    old=panel;
+                }
+                ListRow row=(ListRow)old.getTag();
+                row.title.setText(rows.title(item,i));
                 String sub=rows.detail(item);
-                if(!sub.isEmpty())panel.addView(label(sub,13,accent));
-                return panel;
+                row.subtitle.setText(sub);
+                row.subtitle.setVisibility(sub.isEmpty()?View.GONE:View.VISIBLE);
+                return old;
             }
         };
         list.setAdapter(adapter);
@@ -578,11 +649,9 @@ public final class MainActivity extends Activity {
         runTask(cached==null?"Building recent file index…":"Searching recent files…",token->{
             HeaderSearch.Index index=cached;
             if(index==null){
-                try(Nntp connection=new Nntp(server,tlsPort,login,secret)){
-                    index=HeaderSearch.build(connection,names,name->runOnUiThread(()->{
-                        if(generation==token)status.setText("Indexing "+name);
-                    }));
-                }
+                index=browse.recent(server,tlsPort,login,secret,names,refresh,name->runOnUiThread(()->{
+                    if(generation==token)status.setText("Indexing "+name);
+                }));
             }
             List<Nzb.Entry> found=index.search(text);
             HeaderSearch.Index completed=index;
@@ -636,7 +705,7 @@ public final class MainActivity extends Activity {
         catalogText=text;catalogResults=null;
         String h=host,u=user,p=password,pin=catalogPin;
         runTask("Searching all binary groups...",token->{
-            List<CatalogXml.Result> found=Catalog.forAccount(h,u,p,pin).search(text,page);
+            List<CatalogXml.Result> found=browse.catalog(h,u,p,pin).search(text,page);
             return ()->{catalogResults=found;catalogPage=page;search();};
         });
     }
@@ -657,7 +726,7 @@ public final class MainActivity extends Activity {
             public void open(CatalogXml.Result item){
                 String h=host,u=user,p=password,pin=catalogPin;
                 runTask("Opening release...",token->{
-                    List<Nzb.Entry> found=Catalog.forAccount(h,u,p,pin).open(item);
+                    List<Nzb.Entry> found=browse.catalog(h,u,p,pin).open(item);
                     return ()->{entries=found;releaseTitle=item.title;saved.clear();files();};
                 });
             }
@@ -783,12 +852,20 @@ public final class MainActivity extends Activity {
         super.onActivityResult(request,result,data);
         if(request==PICK_DOWNLOADS){
             if(result==RESULT_OK && data!=null && data.getData()!=null){
-                try{
-                    SavedDownload.link(this,data.getData());
-                    downloads();
-                }catch(SecurityException | IllegalArgumentException error){
-                    status.setText("Choose the NewsLazer folder inside Download on this phone.");
-                }
+                Uri folder=data.getData();
+                fileWorker.execute(()->{
+                    try{
+                        SavedDownload.link(getApplicationContext(),folder);
+                        runOnUiThread(()->{
+                            if(!isDestroyed())invalidateSavedFiles();
+                        });
+                    }catch(SecurityException | IllegalArgumentException error){
+                        runOnUiThread(()->{
+                            if(!isDestroyed() && destination==4)
+                                status.setText("Choose the NewsLazer folder inside Download on this phone.");
+                        });
+                    }
+                });
             }
             return;
         }
@@ -808,20 +885,36 @@ public final class MainActivity extends Activity {
             status.setText("Connect, then return to Files to download.");
             return;
         }
-        if(TransferService.active()){status.setText("Finish or stop the current transfer first.");return;}
+        LinearLayout options=column();
+        options.setPadding(dp(16),0,dp(16),0);
         CheckBox process=new CheckBox(this);
         process.setChecked(true);
         process.setText("Repair with PAR2 and extract archives");
+        CheckBox extracted=new CheckBox(this);
+        extracted.setText("Keep only extracted files when extraction succeeds");
+        CheckBox parity=new CheckBox(this);
+        parity.setText("Download recovery volumes only when needed");
+        options.addView(process);
+        options.addView(extracted);
+        options.addView(parity);
+        process.setOnCheckedChangeListener((box,enabled)->{
+            extracted.setEnabled(enabled);
+            parity.setEnabled(enabled);
+        });
         new AlertDialog.Builder(this).setTitle("Save to Downloads?")
             .setMessage((queue.size()==1?FileLabels.display(queue.get(0).name,
                     entries!=null && entries.contains(queue.get(0))?releaseTitle:"",
                     entries==null?1:Math.max(1,entries.indexOf(queue.get(0))+1)):queue.size()+" files")+
-                "\nOriginals are kept. Allow space for temporary copies and extracted files.")
-            .setView(process).setNegativeButton("Cancel",null).setPositiveButton("Download",(d,w)->{
+                "\nAllow space for temporary copies and extracted files.")
+            .setView(options).setNegativeButton("Cancel",null)
+            .setPositiveButton(TransferService.queued()>0?"Add to queue":"Download",(d,w)->{
                 try{
-                    TransferService.start(this,host,port,user,password,queue,process.isChecked());
+                    browse.releaseConnection();
+                    boolean processing=process.isChecked();
+                    TransferService.start(this,host,port,user,password,queue,processing,
+                            processing && extracted.isChecked(),processing && parity.isChecked());
                     downloads();
-                    if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                    if(checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                             != android.content.pm.PackageManager.PERMISSION_GRANTED)
                         requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},15);
                 }catch(RuntimeException failure){status.setText("Could not start transfer. "+failure.getMessage());}
@@ -830,16 +923,27 @@ public final class MainActivity extends Activity {
     private LinearLayout transferPanel;
     private TextView transferTitle, transferDetail;
     private ProgressBar transferProgress;
-    private Button cancelDownload;
+    private Button cancelDownload, pauseDownloads, resumeDownloads, discardDownloads;
     private boolean wasDownloading;
-    private int loadId;
+    private Set<Nzb.Entry> handledCompletion=Collections.emptySet();
+    private final ExecutorService fileWorker=Executors.newSingleThreadExecutor();
+    private List<SavedDownload> savedFilesSnapshot;
+    private boolean linkedFolder, savedFilesDirty=true, fileScanFailed;
+    private CancellationSignal fileScan;
+    private Runnable renderSavedFiles;
+    private View noSavedFiles;
 
     private void downloads(){
+        if(destination==4 && renderSavedFiles!=null){
+            updateDownloadPanel();
+            requestSavedFiles();
+            return;
+        }
         screen(4,"Downloads / NewsLazer");
         LinearLayout header=column();
         LinearLayout heading=row();
         heading.addView(label("Downloads",26,ink),weight());
-        heading.addView(button("Refresh",v->downloads()));
+        heading.addView(button("Refresh",v->invalidateSavedFiles()));
         header.addView(heading);
         transferPanel=card();
         transferTitle=label("",17,ink);
@@ -852,8 +956,25 @@ public final class MainActivity extends Activity {
         spaced(transferPanel,transferProgress,6);
         transferDetail=label("",14,muted);
         transferPanel.addView(transferDetail);
-        cancelDownload=button("Stop download",v->TransferService.cancel());
-        transferPanel.addView(cancelDownload);
+        LinearLayout runningActions=row();
+        cancelDownload=button("Stop current",v->TransferService.cancel());
+        pauseDownloads=button("Pause queue",v->TransferService.pause());
+        runningActions.addView(cancelDownload,weight());
+        runningActions.addView(pauseDownloads,weight());
+        transferPanel.addView(runningActions);
+        resumeDownloads=button("Resume queue",v->resumeDownloads());
+        discardDownloads=button("Discard queue",v->new AlertDialog.Builder(this)
+                .setTitle("Discard download queue?")
+                .setMessage("Queued items and their temporary data will be removed. Saved files stay in Downloads.")
+                .setNegativeButton("Cancel",null)
+                .setPositiveButton("Discard",(dialog,which)->{
+                    try{TransferService.discard(this);}
+                    catch(IllegalStateException failure){status.setText(failure.getMessage());}
+                }).show());
+        LinearLayout queueActions=row();
+        queueActions.addView(resumeDownloads,weight());
+        queueActions.addView(discardDownloads,weight());
+        transferPanel.addView(queueActions);
         spaced(header,transferPanel,8);
         updateDownloadPanel();
 
@@ -871,6 +992,7 @@ public final class MainActivity extends Activity {
         mark.setScaleType(ImageView.ScaleType.CENTER);
         mark.setBackground(shape(selection,28));
         empty.addView(mark,dp(56),dp(56));
+        noSavedFiles=empty;
         empty.addView(label("No completed downloads",20,ink));
         TextView hint=label("Completed files appear here after verification and saving.",15,muted);
         hint.setGravity(Gravity.CENTER);
@@ -891,61 +1013,122 @@ public final class MainActivity extends Activity {
             }
             public void open(SavedDownload item){item.open(MainActivity.this);}
         },header);
-        int request=++loadId;
-        worker.execute(()->{
+        renderSavedFiles=()->{
+            items.clear();
+            if(savedFilesSnapshot!=null)items.addAll(savedFilesSnapshot);
+            if(fileScanFailed)count.setText("Couldn’t load saved files. Tap Refresh to retry.");
+            else if(savedFilesSnapshot==null)count.setText("Loading saved files…");
+            else count.setText("Completed downloads · "+items.size());
+            link.setVisibility(savedFilesSnapshot!=null && !linkedFolder?View.VISIBLE:View.GONE);
+            updateSavedEmptyState();
+            adapter.notifyDataSetChanged();
+        };
+        renderSavedFiles.run();
+        requestSavedFiles();
+    }
+    private void updateSavedEmptyState(){
+        if(noSavedFiles!=null){
+            boolean empty=savedFilesSnapshot!=null && savedFilesSnapshot.isEmpty()
+                    && !fileScanFailed && !TransferService.active();
+            noSavedFiles.setVisibility(empty?View.VISIBLE:View.GONE);
+        }
+    }
+    private void invalidateSavedFiles(){
+        savedFilesDirty=true;
+        if(destination==4)requestSavedFiles();
+    }
+    private void requestSavedFiles(){
+        if(!savedFilesDirty || fileScan!=null || isDestroyed())return;
+        savedFilesDirty=false;
+        fileScanFailed=false;
+        CancellationSignal signal=new CancellationSignal();
+        fileScan=signal;
+        Context app=getApplicationContext();
+        fileWorker.execute(()->{
             try{
-                List<SavedDownload> found=SavedDownload.load(this);
-                boolean linked=SavedDownload.includeLinkedFolder(this,found);
-                runOnUiThread(()->{
-                    if(destination!=4 || request!=loadId || isDestroyed())return;
-                    items.addAll(found);
-                    count.setText("Completed downloads · "+items.size());
-                    link.setVisibility(linked?View.GONE:View.VISIBLE);
-                    empty.setVisibility(items.isEmpty() && !TransferService.active()?View.VISIBLE:View.GONE);
-                    adapter.notifyDataSetChanged();
-                });
-            }catch(IOException | SecurityException error){
-                runOnUiThread(()->{
-                    if(destination==4 && request==loadId && !isDestroyed())
-                        count.setText("Couldn’t load saved files. Tap Refresh to retry.");
-                });
+                List<SavedDownload> found=SavedDownload.load(app,signal);
+                boolean linked=SavedDownload.includeLinkedFolder(app,found,signal);
+                runOnUiThread(()->finishSavedFiles(found,linked,signal));
+            }catch(IOException | SecurityException | OperationCanceledException error){
+                runOnUiThread(()->finishSavedFiles(null,false,signal));
             }
         });
     }
+    private void finishSavedFiles(List<SavedDownload> files,boolean linked,CancellationSignal signal){
+        if(isDestroyed() || fileScan!=signal)return;
+        fileScan=null;
+        if(files!=null){
+            savedFilesSnapshot=files;
+            linkedFolder=linked;
+        }
+        fileScanFailed=files==null;
+        if(destination==4){
+            if(renderSavedFiles!=null)renderSavedFiles.run();
+            requestSavedFiles();
+        }
+    }
+    private void resumeDownloads(){
+        if(!connected()){
+            status.setText("Sign in with the account that started these downloads, then return to Downloads.");
+            return;
+        }
+        try{
+            browse.releaseConnection();
+            TransferService.resume(this,host,port,user,password);
+        }
+        catch(IllegalStateException failure){status.setText(failure.getMessage());}
+    }
     private void updateDownloadPanel(){
         wasDownloading=TransferService.active();
-        transferPanel.setVisibility(TransferService.message.isEmpty()?View.GONE:View.VISIBLE);
+        updateSavedEmptyState();
+        int queued=TransferService.queued();
+        boolean paused=TransferService.paused();
+        transferPanel.setVisibility(TransferService.message.isEmpty() && queued==0?View.GONE:View.VISIBLE);
         int percent=TransferService.progressPercent();
         String file=TransferService.currentFileName();
-        transferTitle.setText(wasDownloading?(file.isEmpty()?"In progress":file):TransferService.outcomeTitle);
+        String heading=TransferService.outcomeTitle;
+        if(wasDownloading)heading=file.isEmpty()?"In progress":file;
+        else if(paused && heading.isEmpty())heading="Queue paused";
+        transferTitle.setText(heading);
         transferProgress.setVisibility(wasDownloading?View.VISIBLE:View.GONE);
         transferProgress.setIndeterminate(percent<0);
         if(percent>=0)transferProgress.setProgress(percent,true);
-        transferDetail.setText((percent<0?"":percent+"%  ·  ")+TransferService.message);
+        String detail=(percent<0?"":percent+"%  ·  ")+TransferService.message;
+        if(queued>0)detail+=(detail.isEmpty()?"":"\n")+queued+(queued==1?" queued download":" queued downloads");
+        transferDetail.setText(detail);
         cancelDownload.setVisibility(wasDownloading?View.VISIBLE:View.GONE);
+        pauseDownloads.setVisibility(wasDownloading && !paused?View.VISIBLE:View.GONE);
+        resumeDownloads.setVisibility(!wasDownloading && paused && queued>0?View.VISIBLE:View.GONE);
+        discardDownloads.setVisibility(!wasDownloading && queued>0?View.VISIBLE:View.GONE);
     }
     private void showTransfer(){
         transferStatus.setText(TransferService.message);
         boolean compact=destination!=4 && TransferService.active();
         transferStatus.setVisibility(compact?View.VISIBLE:View.GONE);
         stopTransfer.setVisibility(compact?View.VISIBLE:View.GONE);
-        if(destination==4){
-            if(wasDownloading && !TransferService.active())downloads();
-            else updateDownloadPanel();
-        }
-        if(entries!=null && saved.addAll(TransferService.completed)){
-            saved.retainAll(entries);
-            if(page==2 && job==null)files();
+        Set<Nzb.Entry> completed=TransferService.completed;
+        boolean newCompletion=handledCompletion!=completed;
+        handledCompletion=completed;
+        boolean finished=wasDownloading && !TransferService.active();
+        if(destination==4 && transferPanel!=null)updateDownloadPanel();
+        else wasDownloading=TransferService.active();
+        if(finished || newCompletion && !completed.isEmpty())invalidateSavedFiles();
+        if(entries!=null && newCompletion && !completed.isEmpty()){
+            boolean changed=false;
+            for(Nzb.Entry entry:entries)
+                if(completed.contains(entry))changed|=saved.add(entry);
+            if(changed && page==2 && job==null)files();
         }
     }
     @Override protected void onStart(){
         super.onStart();
-        if(destination==4 && job==null && !wasDownloading)downloads();
         TransferService.listener=this::showTransfer;
         showTransfer();
+        if(destination==4)requestSavedFiles();
     }
     @Override protected void onStop(){
         TransferService.listener=null;
+        savedFilesDirty=true;
         super.onStop();
     }
     @Override protected void onNewIntent(Intent intent){
@@ -957,10 +1140,11 @@ public final class MainActivity extends Activity {
         }
     }
     private interface Task{Runnable execute(int token)throws Exception;}
-    private interface Online{Runnable execute(Nntp client)throws Exception;}
-    private Nntp client()throws IOException{return new Nntp(host,port,user,password);}
+    private interface Online{Runnable execute(Nntp client)throws IOException;}
     private void online(String message,Online task){
-        runTask(message,token->{try(Nntp client=client()){return task.execute(client);}});
+        String server=host, login=user, secret=password;
+        int tlsPort=port;
+        runTask(message,token->browse.run(server,tlsPort,login,secret,task::execute));
     }
     private void runTask(String message,Task task){
         runTask(message,true,task);
@@ -971,9 +1155,11 @@ public final class MainActivity extends Activity {
         status.setText(message); spinner.setVisibility(View.VISIBLE);
         cancel.setVisibility(cancellable?View.VISIBLE:View.GONE);
         int token=++generation;
+        NetworkJob request=new NetworkJob();
+        networkJob=request;
         job=worker.submit(()->{
             try{
-                Runnable done=task.execute(token);
+                Runnable done=request.run(()->task.execute(token));
                 runOnUiThread(()->{if(token==generation){idle();done.run();}});
             }catch(Exception e){
                 runOnUiThread(()->{if(token==generation){
@@ -981,22 +1167,44 @@ public final class MainActivity extends Activity {
                 }});
             }
         });
+        updateBackHandler();
     }
     private void idle(){
-        job=null; spinner.setVisibility(View.GONE); cancel.setVisibility(View.GONE);
+        job=null; networkJob=null; spinner.setVisibility(View.GONE); cancel.setVisibility(View.GONE);
+        updateBackHandler();
     }
     private void stopJob(){
         generation++;
         if(job!=null)job.cancel(true);
+        if(networkJob!=null)networkJob.cancel();
         idle(); status.setText("Cancelled");
     }
-    @Override public void onBackPressed(){
+    private android.window.OnBackInvokedCallback backHandler;
+    private void updateBackHandler(){
+        boolean intercept=job!=null || page==3 || page==4;
+        if(intercept && backHandler==null){
+            backHandler=this::handleBack;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,backHandler);
+        }else if(!intercept && backHandler!=null){
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backHandler);
+            backHandler=null;
+        }
+    }
+    private void handleBack(){
         if(job!=null){if(cancel.getVisibility()==View.VISIBLE)stopJob();}
         else if(page==4)overview();
         else if(page==3)groups();
-        else super.onBackPressed();
     }
     @Override protected void onDestroy(){
-        stopJob(); worker.shutdownNow(); super.onDestroy();
+        stopJob();
+        browse.reset();
+        worker.shutdownNow();
+        if(fileScan!=null){
+            CancellationSignal signal=fileScan;
+            CompletableFuture.runAsync(signal::cancel);
+        }
+        fileWorker.shutdownNow();
+        super.onDestroy();
     }
 }

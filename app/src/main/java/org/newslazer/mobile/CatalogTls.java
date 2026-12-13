@@ -30,9 +30,11 @@ final class CatalogTls {
         SSLSocketFactory factory = socketFactory(pin);
         Socket transport = new Socket();
         try {
+            NetworkJob.track(transport);
             transport.connect(new InetSocketAddress(HOST, PORT), CONNECT_TIMEOUT_MS);
             transport.setSoTimeout(READ_TIMEOUT_MS);
             SSLSocket tls = (SSLSocket) factory.createSocket(transport, HOST, PORT, true);
+            NetworkJob.track(tls);
             tls.setSoTimeout(READ_TIMEOUT_MS);
             SSLParameters parameters = tls.getSSLParameters();
             parameters.setEndpointIdentificationAlgorithm("HTTPS");
