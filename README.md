@@ -6,7 +6,13 @@ Search Usenet, browse newsgroups, and download files to your phone. NewsLazer Mo
 
 ## Screenshots
 
-Select a screenshot to view it at full size. The examples use sample data and the Purple accent. Blue is the default. Open **Settings → Accent colour** to choose from six colours.
+Open **Settings → Accent colour** to choose from six colours. Blue is the default. Tap any screenshot to see it full size.
+
+| Blue (default) | Accent colour settings | Green |
+| :---: | :---: | :---: |
+| [![Search with the default blue accent](screenshots/accent-blue.png)](screenshots/accent-blue.png) | [![Settings showing all six accent colours with Orange selected](screenshots/settings.png)](screenshots/settings.png) | [![Search with the green accent](screenshots/accent-green.png)](screenshots/accent-green.png) |
+
+The browsing and download examples below use sample data and the Purple accent.
 
 | Global search | Newsgroups | NZB files |
 | :---: | :---: | :---: |
