@@ -2,7 +2,7 @@
 def libraries = fileTree('app/libs') { include '*.jar' }
 def compileChecks = tasks.register('compileJvmChecks', JavaCompile) {
     source fileTree('app/src/main/java') {
-        exclude '**/MainActivity.java', '**/TransferService.java', '**/SavedLogin.java'
+        exclude '**/MainActivity.java', '**/TransferService.java', '**/SavedLogin.java', '**/SavedDownload.java'
     }
     source fileTree('tests') { include '*.java' }
     source 'tools/EwekaCheck.java'

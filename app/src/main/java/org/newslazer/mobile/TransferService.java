@@ -15,6 +15,8 @@ public final class TransferService extends Service {
     private static final int NOTICE=41;
     private static final Handler MAIN=new Handler(Looper.getMainLooper());
     private static Batch current;
+    private static DownloadProgress downloadProgress;
+    static String outcomeTitle="";
     static String message="";
     static Set<Nzb.Entry> completed=Collections.emptySet();
     static Runnable listener;
@@ -37,6 +39,9 @@ public final class TransferService extends Service {
     }
 
     static boolean active(){return current!=null;}
+    static int progressPercent(){return downloadProgress==null?-1:downloadProgress.percent;}
+    static String currentFileName(){return downloadProgress==null?"":downloadProgress.fileName;}
+
     static void start(Context context,String host,int port,String user,String password,
                       List<Nzb.Entry> entries,boolean process){
         if(active())throw new IllegalStateException("A download is already running.");
@@ -59,7 +64,11 @@ public final class TransferService extends Service {
         }
     }
     private static void update(String text){
+        update(text,null);
+    }
+    private static void update(String text,DownloadProgress progress){
         message=text;
+        downloadProgress=progress;
         if(listener!=null)listener.run();
     }
 
@@ -124,6 +133,7 @@ public final class TransferService extends Service {
                 completed=new HashSet<>(batch.entries);
                 completed.removeAll(batch.skipped);
             }
+            outcomeTitle=done?"Download complete":batch.cancelled?"Download cancelled":"Download failed";
             current=null; future=null;
             stopForeground(STOP_FOREGROUND_REMOVE);
             getSystemService(NotificationManager.class).notify(NOTICE+1,notification(result,false));
@@ -165,20 +175,43 @@ public final class TransferService extends Service {
             String.format(Locale.ROOT,"%.0f kB/s",kbps);
     }
 
+    private static final class DownloadProgress {
+        final String label, fileName;
+        final int percent;
+        DownloadProgress(String label,String fileName,int percent){
+            this.label=label;
+            this.fileName=fileName;
+            this.percent=percent;
+        }
+    }
+
     private final class Meter implements Runnable {
         final Batch batch;
         final NntpPool pool;
+        final long totalSegments;
         final long start=SystemClock.elapsedRealtime();
         long last=start, bytes;
-        volatile String progress="Connecting";
-        Meter(Batch batch,NntpPool pool){this.batch=batch;this.pool=pool;}
+        volatile DownloadProgress progress;
+        Meter(Batch batch,NntpPool pool){
+            this.batch=batch;
+            this.pool=pool;
+            long total=0;
+            for(Nzb.Entry entry:batch.entries)total+=entry.segments.size();
+            totalSegments=total;
+        }
+        void track(Nzb.Entry entry,String displayName,String prefix,long previousSegments,int done){
+            int percent=totalSegments==0?-1:(int)((previousSegments+done)*100/totalSegments);
+            String label=prefix+" · "+done+"/"+entry.segments.size();
+            progress=new DownloadProgress(label,displayName,Math.min(percent,99));
+        }
         public void run(){
             if(current!=batch || batch.cancelled)return;
             long now=SystemClock.elapsedRealtime(), total=pool.bytesReceived();
-            String label=progress+" · "+rate(total-bytes,now-last)+" · "+pool.active()+" active";
+            DownloadProgress snapshot=progress;
+            String label=snapshot.label+" · "+rate(total-bytes,now-last)+" · "+pool.active()+" active";
             last=now;
             bytes=total;
-            update(label);
+            update(label,snapshot);
             getSystemService(NotificationManager.class).notify(NOTICE,notification(label,true));
             MAIN.postDelayed(this,1000);
         }
@@ -194,14 +227,20 @@ public final class TransferService extends Service {
         String stats;
         try(NntpPool pool=new NntpPool(batch.host,batch.port,batch.user,batch.password,connections)){
             Meter meter=new Meter(batch,pool);
-            MAIN.postDelayed(meter,1000);
+            long processedSegments=0;
             try{
               for(Nzb.Entry item:batch.entries){
                 String prefix="File "+(++index)+" of "+batch.entries.size();
-                meter.progress=prefix+" · 0/"+item.segments.size();
-                Staging.Result result=Staging.receiveFile(input,item,pool,
-                    n->{check(batch);meter.progress=prefix+" · "+n+"/"+item.segments.size();},connections);
+                String displayName=FileLabels.display(item.name,"",index);
+                long previousSegments=processedSegments;
+                meter.track(item,displayName,prefix,previousSegments,0);
+                if(index==1)MAIN.post(meter);
+                Staging.Result result=Staging.receiveFile(input,item,pool,n->{
+                    check(batch);
+                    meter.track(item,displayName,prefix,previousSegments,n);
+                },connections);
                 check(batch);
+                processedSegments+=item.segments.size();
                 if(!result.complete){
                     String name=result.file==null?item.name:result.file.getName();
                     if(name.toLowerCase(Locale.ROOT).endsWith(".par2")){
@@ -228,7 +267,7 @@ public final class TransferService extends Service {
             }
         }
         if(!verified.containsAll(incomplete))
-            throw new IOException("Missing or corrupt parts. Download the full set with its PAR2 volumes.");
+            throw new IOException("Missing or corrupt parts. Nothing was saved. Retry with all PAR2 files or choose another release.");
         if(batch.process && warning.isEmpty()){
             report(batch,"Extracting archives…",true);
             try{extracted+=Archives.extract(input,output);}

@@ -6,9 +6,11 @@ Search Usenet, browse newsgroups, and download files to your phone. NewsLazer Mo
 
 ## Screenshots
 
-| Global search | Newsgroups | Download options |
+Captured on a Xiaomi Mi 10 in dark mode with sample data.
+
+| Global search | Newsgroups | Completed downloads |
 | :---: | :---: | :---: |
-| [![Global search results for Ubuntu 24.04](screenshots/search.png)](screenshots/search.png) | [![Newsgroups matching comp.lang](screenshots/groups.png)](screenshots/groups.png) | [![Download confirmation with PAR2 repair and archive extraction enabled](screenshots/download.png)](screenshots/download.png) |
+| [![Global search results for Ubuntu 24.04](screenshots/search.png)](screenshots/search.png) | [![Newsgroups matching comp.lang](screenshots/groups.png)](screenshots/groups.png) | [![Completed files in the Downloads tab](screenshots/download.png)](screenshots/download.png) |
 
 ## Install and sign in
 
@@ -24,7 +26,7 @@ Search Usenet, browse newsgroups, and download files to your phone. NewsLazer Mo
 
 1. Tap a single file, or choose **Download remaining** to get all parts of a split archive and its recovery files together.
 2. Leave **Repair with PAR2 and extract archives** checked, then tap **Download**.
-3. Find the originals and extracted files in **Downloads → NewsLazer**.
+3. Open **Downloads** to track progress and tap a completed file to open it. Android stores the originals and extracted files in **Download → NewsLazer**.
 
 Downloads continue while you use other apps. Allow notifications to track progress or stop a download.
 

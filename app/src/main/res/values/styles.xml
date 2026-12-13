@@ -1,9 +1,22 @@
 <resources>
+    <color name="canvas">#F6F6FC</color>
+    <color name="panel">#FFFFFF</color>
+    <color name="field">#F1F0F9</color>
+    <color name="ink">#1B1B30</color>
+    <color name="muted">#59586D</color>
+    <color name="accent">#5141C5</color>
+    <color name="on_accent">#FFFFFF</color>
+    <color name="selection">#E6E1FF</color>
+    <color name="outline">#D8D6E6</color>
+
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#00685D</item>
-        <item name="android:statusBarColor">#102C38</item>
-        <item name="android:navigationBarColor">#102C38</item>
-        <item name="android:windowBackground">#F5F8F8</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:windowBackground">@color/canvas</item>
+        <item name="android:statusBarColor">@color/canvas</item>
+        <item name="android:navigationBarColor">@color/panel</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:forceDarkAllowed">false</item>
     </style>
 </resources>
