@@ -6,11 +6,15 @@ Search Usenet, browse newsgroups, and download files to your phone. NewsLazer Mo
 
 ## Screenshots
 
-Screenshots show sample data.
+Select a screenshot to view it at full size. The examples use sample data.
 
-| Global search | Newsgroups | Completed downloads |
+| Global search | Newsgroups | NZB files |
 | :---: | :---: | :---: |
-| [![Global search results for Ubuntu 24.04](screenshots/search.png)](screenshots/search.png) | [![Newsgroups matching comp.lang](screenshots/groups.png)](screenshots/groups.png) | [![Completed files in the Downloads tab](screenshots/download.png)](screenshots/download.png) |
+| [![Ubuntu 24.04 releases in Global search](screenshots/search.png)](screenshots/search.png) | [![Newsgroups matching comp.lang](screenshots/groups.png)](screenshots/groups.png) | [![Files and recovery volumes in an Ubuntu NZB](screenshots/files.png)](screenshots/files.png) |
+
+| Download options | Active queue | Completed downloads |
+| :---: | :---: | :---: |
+| [![PAR2 recovery and archive extraction options](screenshots/options.png)](screenshots/options.png) | [![Transfer progress with controls to stop or pause downloads](screenshots/queue.png)](screenshots/queue.png) | [![Completed files with sizes and dates](screenshots/download.png)](screenshots/download.png) |
 
 ## Install and sign in
 
