@@ -6,7 +6,7 @@ Search Usenet, browse newsgroups, and download files to your phone. NewsLazer Mo
 
 ## Screenshots
 
-Captured on a Xiaomi Mi 10 in dark mode with sample data.
+Screenshots show sample data.
 
 | Global search | Newsgroups | Completed downloads |
 | :---: | :---: | :---: |
