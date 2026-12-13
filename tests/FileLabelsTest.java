@@ -18,6 +18,20 @@ public final class FileLabelsTest {
                 FileLabels.display("The.Show.S01E01.1080p.part01.rar", "My Release", 1));
         check("LongCompilationOfChristmasSongs2024.mkv",
                 FileLabels.display("LongCompilationOfChristmasSongs2024.mkv", "My Release", 1));
+        check("The.Show.S01E01", FileLabels.folder("The.Show.S01E01", "ignored.rar"));
+        check("Episode.mkv", FileLabels.folder("Episode.mkv", "ignored.rar"));
+        check("The.Show.S01E01", FileLabels.folder("", "The.Show.S01E01.part01.rar"));
+        check("Debian.13", FileLabels.folder(null, "Debian.13.7z.001"));
+        check("Debian.13", FileLabels.folder(null, "Debian.13.tar.gz"));
+        check("Download", FileLabels.folder("", HASH + ".vol00+01.par2"));
+        check("Download", FileLabels.folder("..\\..", null));
+        check("_Con.txt", FileLabels.folder("Con.txt", null));
+        check("Two discs", FileLabels.folder(" .Two:/\\" + (char) 0 + " discs?.. ", null));
+        StringBuilder longTitle = new StringBuilder();
+        for (int i = 0; i < 80; i++) longTitle.append("🌍");
+        String shortened = FileLabels.folder(longTitle.toString(), "");
+        check(longTitle.substring(0, 72), shortened);
+        check(shortened, FileLabels.folder(shortened, ""));
         System.out.println("File label tests passed");
     }
 

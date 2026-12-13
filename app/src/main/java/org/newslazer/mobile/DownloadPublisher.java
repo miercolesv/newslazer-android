@@ -34,7 +34,7 @@ final class DownloadPublisher {
     private static final String TAG = "DownloadPublisher";
     private static final int MAGIC = 0x4e4c5031; // NLP1
     private static final String PREFIX = "newslazer-pending-";
-    private static final String DOWNLOADS = Environment.DIRECTORY_DOWNLOADS + "/NewsLazer/";
+    static final String DOWNLOADS = Environment.DIRECTORY_DOWNLOADS + "/NewsLazer/";
     private static final Uri COLLECTION = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
 
     private final File journal;
@@ -42,11 +42,18 @@ final class DownloadPublisher {
     private final String owner;
     private final byte[] buffer = new byte[128 * 1024];
 
-    DownloadPublisher(Context context, File root) throws IOException {
-        this(context, root, true);
+    private final String destination;
+
+    static String path(String folder) {
+        return folder.isEmpty() ? DOWNLOADS : DOWNLOADS + folder + "/";
     }
 
-    private DownloadPublisher(Context context, File root, boolean createJournal) throws IOException {
+    DownloadPublisher(Context context, File root, String folder) throws IOException {
+        this(context, root, folder, true);
+    }
+
+    private DownloadPublisher(Context context, File root, String folder, boolean createJournal) throws IOException {
+        destination = path(folder);
         resolver = context.getContentResolver();
         owner = context.getPackageName();
         journal = new File(root, "publication");
@@ -88,7 +95,7 @@ final class DownloadPublisher {
             String mime = extension.length() > 1 ? MimeTypeMap.getSingleton()
                     .getMimeTypeFromExtension(extension.substring(1).toLowerCase(Locale.ROOT)) : null;
             values.put(MediaStore.MediaColumns.DISPLAY_NAME, intent.pendingName() + extension);
-            values.put(MediaStore.MediaColumns.RELATIVE_PATH, DOWNLOADS);
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, destination);
             values.put(MediaStore.MediaColumns.IS_PENDING, 1);
             if (mime != null) values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
 
@@ -156,11 +163,11 @@ final class DownloadPublisher {
         selection.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
         selection.putString(ContentResolver.QUERY_ARG_SQL_SELECTION,
                 MediaStore.MediaColumns.OWNER_PACKAGE_NAME + " = ? AND "
-                + MediaStore.MediaColumns.RELATIVE_PATH + " = ? AND "
+                + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? AND "
                 + MediaStore.MediaColumns.IS_PENDING + " = 1 AND "
                 + MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ?");
         selection.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
-                new String[]{owner, DOWNLOADS, record.pendingName() + "%"});
+                new String[]{owner, DOWNLOADS + "%", record.pendingName() + "%"});
         return selection;
     }
 
@@ -182,7 +189,7 @@ final class DownloadPublisher {
 
     static void cleanup(Context context, File root) {
         try {
-            DownloadPublisher publisher = new DownloadPublisher(context, root, false);
+            DownloadPublisher publisher = new DownloadPublisher(context, root, "", false);
             File[] files = publisher.journal.listFiles((dir, name) -> name.endsWith(".record"));
             if (files == null) return;
             for (File file : files) {

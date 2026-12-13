@@ -16,15 +16,60 @@ final class FileLabels {
             "(?=[a-z0-9]{24,}$)[a-z0-9]*\\d+[a-z]+\\d+[a-z0-9]*",
             Pattern.CASE_INSENSITIVE);
 
+    private static final Pattern FILE_EXTENSION = Pattern.compile(
+            "(?:\\.tar\\.(?:gz|bz2|xz|zst)|\\.(?:7z|zip|rar)\\.\\d{3}|"
+                    + SUFFIX.pattern() + ")$",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern FOLDER_SPACING = Pattern.compile(
+            "[\\p{javaWhitespace}\\p{Z}\\p{Cc}\\p{Cf}\\p{Cs}<>:\"/\\\\|?*]+");
+    private static final Pattern FOLDER_EDGES = Pattern.compile("^[. ]+|[. ]+$");
+    private static final Pattern RESERVED_FOLDER = Pattern.compile(
+            "(?:CON|PRN|AUX|NUL|CLOCK\\$|CONIN\\$|CONOUT\\$|COM[1-9¹²³]|LPT[1-9¹²³])"
+                    + "(?: *\\..*)?",
+            Pattern.CASE_INSENSITIVE);
+    private static final int MAX_FOLDER_BYTES = 144;
+
     private FileLabels() {}
+
+    static String folder(String title, String firstFile) {
+        String name = cleanFolder(title);
+        if (!name.isEmpty() && !isObfuscated(name)) return name;
+
+        String filename = firstFile == null ? "" : firstFile.trim();
+        name = cleanFolder(FILE_EXTENSION.matcher(filename).replaceFirst(""));
+        return name.isEmpty() || isObfuscated(name) ? "Download" : name;
+    }
+
+    private static String cleanFolder(String value) {
+        if (value == null) return "";
+        String name = trimFolderEdges(FOLDER_SPACING.matcher(value).replaceAll(" "));
+        if (RESERVED_FOLDER.matcher(name).matches()) name = "_" + name;
+        // Leave room for a collision suffix and keep each UTF-8 code point intact.
+        int bytes = 0;
+        int end = 0;
+        while (end < name.length()) {
+            int cp = name.codePointAt(end);
+            bytes += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+            if (bytes > MAX_FOLDER_BYTES) break;
+            end += Character.charCount(cp);
+        }
+        return trimFolderEdges(name.substring(0, end));
+    }
+
+    private static String trimFolderEdges(String name) {
+        return FOLDER_EDGES.matcher(name).replaceAll("");
+    }
+
+    private static boolean isObfuscated(String stem) {
+        return HEX_OR_UUID.matcher(stem).matches() || MIXED_TOKEN.matcher(stem).matches();
+    }
 
     static String display(String raw, String release, int oneBasedIndex) {
         String name = raw == null ? "" : raw.trim();
         Matcher suffix = SUFFIX.matcher(name);
         boolean hasSuffix = suffix.find();
         String stem = hasSuffix ? name.substring(0, suffix.start()) : name;
-        if (!name.isEmpty() && !HEX_OR_UUID.matcher(stem).matches()
-                && !MIXED_TOKEN.matcher(stem).matches()) {
+        if (!name.isEmpty() && !isObfuscated(stem)) {
             return raw;
         }
 

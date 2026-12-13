@@ -28,13 +28,13 @@ Open **Settings → Accent colour** to change the default blue. These screenshot
 
 ## Download your first file
 
-**Using Eweka?** Open **Search**. The app selects **Global** automatically. Try searching for `ubuntu`, tap **Find**, then open a result to see its files.
+**Using Eweka?** Open **Search**. The app selects **Global** automatically. Try searching for `ubuntu`, tap **Find**, then tap a result to see the destination folder and download options. Tap **View files** to inspect the release or **Cancel** to return to the results. Neither starts a download.
 
 **Already have an NZB?** Go to **Files → Open NZB file** and choose it on your phone. An NZB tells the app which parts to download from Usenet.
 
-1. Tap a single file, or choose **Download remaining** to get all parts of a split archive and its recovery files together.
+1. From a search result, you can download the whole release. From **Files**, tap a single file or choose **Download remaining** to get the rest of the set.
 2. Leave **Repair with PAR2 and extract archives** checked, then tap **Download**.
-3. Open **Downloads** to track progress and tap a completed file to open it. Android stores the originals and extracted files in **Download → NewsLazer**.
+3. Open **Downloads** to track progress. Tap a completed folder to see its files, then tap a file to open it. NewsLazer saves originals and extracted files together under **Download → NewsLazer → release name**. Older files stay where they are.
 
 Downloads continue while you use other apps. Allow notifications to track progress or stop a download. Select more files and tap **Add to queue** to run another batch after this one.
 

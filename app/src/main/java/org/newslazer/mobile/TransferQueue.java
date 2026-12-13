@@ -28,7 +28,8 @@ import java.util.UUID;
 final class TransferQueue {
     private static final String INDEX = "transfers.idx";
     private static final int INDEX_MAGIC = 0x4e4c5131; // NLQ1
-    private static final int ITEM_MAGIC = 0x4e4c4931; // NLI1
+    private static final int LEGACY_ITEM_MAGIC = 0x4e4c4931; // NLI1
+    private static final int ITEM_MAGIC = 0x4e4c4932; // NLI2
     private static final int MAX_ITEMS = 16;
     private static final int MAX_FILES = 4000;
     private static final int MAX_ITEM_SEGMENTS = 100000;
@@ -39,20 +40,27 @@ final class TransferQueue {
     static final class Item {
         final String id;
         final List<Nzb.Entry> entries;
+        final String folder;
         final boolean process, onlyExtracted, deferParity;
         private final byte[] account;
 
         Item(String host, int port, String user, List<Nzb.Entry> entries,
                 boolean process, boolean onlyExtracted, boolean deferParity) {
+            this(host, port, user, entries, "", process, onlyExtracted, deferParity);
+        }
+
+        Item(String host, int port, String user, List<Nzb.Entry> entries,
+                String folder, boolean process, boolean onlyExtracted, boolean deferParity) {
             this(UUID.randomUUID().toString(), fingerprint(host, port, user),
-                    entries, process, onlyExtracted, deferParity);
+                    entries, folder, process, onlyExtracted, deferParity);
         }
 
         private Item(String id, byte[] account, List<Nzb.Entry> entries,
-                boolean process, boolean onlyExtracted, boolean deferParity) {
+                String folder, boolean process, boolean onlyExtracted, boolean deferParity) {
             this.id = id;
             this.account = account;
             this.entries = Collections.unmodifiableList(new ArrayList<>(entries));
+            this.folder = folder;
             this.process = process;
             this.onlyExtracted = process && onlyExtracted;
             this.deferParity = process && deferParity;
@@ -71,6 +79,7 @@ final class TransferQueue {
         Set<String> ids = new HashSet<>();
         for (Item item : items) {
             if (!ids.add(item.id)) throw new IOException("Duplicate queued download.");
+            if (!validFolder(item.folder)) throw new IOException("Invalid download folder.");
             if (item.entries.isEmpty() || item.entries.size() > MAX_FILES) {
                 throw new IOException("Invalid number of files in queued download.");
             }
@@ -156,7 +165,8 @@ final class TransferQueue {
     private static Item readItem(Path path, String id, int remaining) throws IOException {
         if (Files.size(path) > MAX_RECORD_BYTES) throw invalid();
         try (DataInputStream in = read(path)) {
-            if (in.readInt() != ITEM_MAGIC) throw invalid();
+            int version = in.readInt();
+            if (version != ITEM_MAGIC && version != LEGACY_ITEM_MAGIC) throw invalid();
             byte[] account = new byte[HASH_BYTES];
             in.readFully(account);
             int flags = in.readUnsignedByte();
@@ -175,8 +185,10 @@ final class TransferQueue {
                 for (int part = 0; part < parts; part++) segments.add(in.readUTF());
                 entries.add(Nzb.restoreEntry(name, bytes, segments));
             }
-            if (in.read() != -1) throw invalid();
-            return new Item(id, account, entries, (flags & 1) != 0,
+            // A legacy transfer may have already published some files to the root folder.
+            String folder = version == LEGACY_ITEM_MAGIC ? "" : in.readUTF();
+            if (!validFolder(folder) || in.read() != -1) throw invalid();
+            return new Item(id, account, entries, folder, (flags & 1) != 0,
                     (flags & 2) != 0, (flags & 4) != 0);
         }
     }
@@ -193,6 +205,11 @@ final class TransferQueue {
             out.writeInt(entry.segments.size());
             for (String segment : entry.segments) out.writeUTF(segment);
         }
+        out.writeUTF(item.folder);
+    }
+
+    private static boolean validFolder(String folder) {
+        return folder != null && (folder.isEmpty() || folder.equals(FileLabels.folder(folder, "")));
     }
 
     private static DataInputStream read(Path path) throws IOException {

@@ -52,6 +52,7 @@ public final class StorageCheck extends Instrumentation {
         File root = new File(app.getCacheDir(), "check-" + id);
         File work = new File(root, "fixture");
         File incoming = new File(work, "incoming");
+        String folder = "Storage check " + id;
         String name = "check-" + id + ".txt";
         String key = "incoming/" + name;
         File source = new File(incoming, name);
@@ -59,7 +60,7 @@ public final class StorageCheck extends Instrumentation {
             require(!root.exists() && incoming.mkdirs(), "Test directory unavailable");
             Nzb.Entry entry = Nzb.fromHeaders(name, Collections.singletonList(id + "@test"));
             TransferQueue.Item item = new TransferQueue.Item("example.invalid", 563, "fixture",
-                    Collections.singletonList(entry), false, false, false);
+                    Collections.singletonList(entry), folder, false, false, false);
             TransferQueue.save(root, Collections.singletonList(item));
             try (BatchDownload task = new BatchDownload(work, item.entries, (message, out) -> {
                 String article = "=ybegin line=128 size=3 name=" + name + "\r\nABC\r\n=yend size=3\r\n";
@@ -74,10 +75,10 @@ public final class StorageCheck extends Instrumentation {
         ContentResolver resolver = app.getContentResolver();
         Uri collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
         String where = "_display_name = ? AND relative_path = ? AND owner_package_name = ?";
-        String[] params = {name, "Download/NewsLazer/", app.getPackageName()};
+        String[] params = {name, "Download/NewsLazer/" + folder + "/", app.getPackageName()};
         List<TransferQueue.Item> queue = TransferQueue.load(root);
         require(queue.size() == 1 && queue.get(0).matches("example.invalid", 563, "fixture")
-                && queue.get(0).entries.size() == 1 && name.equals(queue.get(0).entries.get(0).name),
+                && folder.equals(queue.get(0).folder) && queue.get(0).entries.size() == 1 && name.equals(queue.get(0).entries.get(0).name),
                 "Queue restoration failed");
         try {
             try (BatchDownload task = new BatchDownload(work, queue.get(0).entries,
@@ -87,17 +88,21 @@ public final class StorageCheck extends Instrumentation {
                 require(task.incomplete.isEmpty() && source.length() == 3, "Checkpoint restoration failed");
             }
             OutputPlan.commit(work, Collections.singletonList(key), "OK", Collections.emptySet());
-            DownloadPublisher publisher = new DownloadPublisher(app, work);
+            DownloadPublisher publisher = new DownloadPublisher(app, work, queue.get(0).folder);
             publisher.publish(source, key);
-            DownloadPublisher retry = new DownloadPublisher(app, work);
+            DownloadPublisher retry = new DownloadPublisher(app, work, queue.get(0).folder);
             retry.publish(source, key);
             Files.delete(source.toPath());
             require(retry.isPublished(key, OutputPlan.load(work).files.get(0).size), "Missing publication");
             DownloadPublisher.cleanup(app, work);
             int matches = 0;
-            for (SavedDownload saved : SavedDownload.load(app, null))
-                if (name.equals(saved.name) && saved.bytes == 3) matches++;
-            require(matches == 1, "Expected exactly one completed file");
+            for (SavedDownload.Group group : SavedDownload.group(SavedDownload.load(app, null))) {
+                if (!folder.equals(group.folder)) continue;
+                require(group.files.size() == 1 && group.bytes == 3
+                        && name.equals(group.files.get(0).name), "Wrong folder contents");
+                matches++;
+            }
+            require(matches == 1, "Expected exactly one completed folder");
             try (Cursor rows = resolver.query(collection, new String[]{"_id"}, where, params, null)) {
                 require(rows != null && rows.getCount() == 1 && rows.moveToFirst(), "Expected one MediaStore row");
                 Uri uri = ContentUris.withAppendedId(collection, rows.getLong(0));

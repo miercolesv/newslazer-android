@@ -850,10 +850,7 @@ public final class MainActivity extends Activity {
             }
             public void open(CatalogXml.Result item){
                 String h=host,u=user,p=password,pin=catalogPin;
-                runTask("Opening release...",token->{
-                    List<Nzb.Entry> found=browse.catalog(h,u,p,pin).open(item);
-                    return ()->{entries=found;releaseTitle=item.title;saved.clear();files();};
-                });
+                confirmRelease(item.title,item.bytes,()->browse.catalog(h,u,p,pin).open(item));
             }
         });
     }
@@ -924,17 +921,15 @@ public final class MainActivity extends Activity {
             content.addView(label("Up to 2,000 recent headers per group. Search runs on this phone.",14,muted));
         }
         if(newznab && results!=null){
-            status.setText(results.size()+" releases · Tap to review files");
+            status.setText(results.size()+" releases · Tap for download options");
             list(results,new Rows<Indexer.Result>(){
                 public String title(Indexer.Result r){return r.title;}
                 public String detail(Indexer.Result r){
                     return (r.bytes>0?Formatter.formatFileSize(MainActivity.this,r.bytes)+" · ":"")+r.date;
                 }
                 public void open(Indexer.Result r){
-                    runTask("Opening release…",token->{
-                        List<Nzb.Entry> parsed=indexer.fetch(r);
-                        return ()->{entries=parsed; releaseTitle=r.title; saved.clear(); files();};
-                    });
+                    Indexer selected=indexer;
+                    confirmRelease(r.title,r.bytes,()->selected.fetch(r));
                 }
             });
         }else if(!newznab && localResults!=null){
@@ -1001,18 +996,70 @@ public final class MainActivity extends Activity {
             try(InputStream in=getContentResolver().openInputStream(uri)){
                 if(in==null)throw new IOException("Cannot read this file.");
                 List<Nzb.Entry> parsed=Nzb.parse(in);
-                return ()->{entries=parsed; releaseTitle=""; saved.clear(); files();};
+                String title=nzbTitle(uri);
+                return ()->{entries=parsed; releaseTitle=title; saved.clear(); files();};
             }
         });
     }
-    private void confirm(List<Nzb.Entry> queue){
-        if(user.isEmpty()){
-            account();
-            status.setText("Connect, then return to Files to download.");
-            return;
+    private String nzbTitle(Uri uri){
+        String column=android.provider.OpenableColumns.DISPLAY_NAME;
+        try(android.database.Cursor cursor=getContentResolver().query(uri,new String[]{column},null,null,null)){
+            if(cursor!=null && cursor.moveToFirst() && !cursor.isNull(0))
+                return cursor.getString(0).replaceFirst("(?i)\\.nzb(?:\\.gz)?$","");
+        }catch(IllegalArgumentException | SecurityException ignored){
+            // A document provider may offer only the stream.
         }
+        return "";
+    }
+    private interface DownloadAction {
+        void start(boolean process,boolean extracted,boolean parity);
+    }
+    private static String downloadFolder(String title,String firstFile){
+        String folder=FileLabels.folder(title,firstFile);
+        if(!"Download".equals(folder))return folder;
+        // Unnamed releases shouldn't all share one catch-all folder.
+        return folder+" "+java.time.LocalDateTime.now().format(
+                java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss",Locale.ROOT));
+    }
+    private void confirmRelease(String title,long bytes,Callable<List<Nzb.Entry>> load){
+        String folder=downloadFolder(title,"");
+        String description="Entire release"+(bytes>0?" · "+Formatter.formatFileSize(this,bytes):"");
+        Runnable review=()->openRelease(title,load,selected->files());
+        downloadOptions(description,folder,review,(process,extracted,parity)->
+            openRelease(title,load,selected->startDownload(selected,folder,process,extracted,parity)));
+    }
+    private void openRelease(String title,Callable<List<Nzb.Entry>> load,
+                             java.util.function.Consumer<List<Nzb.Entry>> action){
+        runTask("Reading file list…",token->{
+            List<Nzb.Entry> found=load.call();
+            if(found.isEmpty())throw new IOException("This release has no files.");
+            return ()->{
+                entries=found;
+                releaseTitle=title;
+                saved.clear();
+                action.accept(found);
+            };
+        });
+    }
+    private void confirm(List<Nzb.Entry> queue){
+        Nzb.Entry first=queue.get(0);
+        int index=entries==null?-1:entries.indexOf(first);
+        String title=index<0?"":releaseTitle;
+        String folder=downloadFolder(title,first.name);
+        String description=queue.size()==1?FileLabels.display(first.name,title,Math.max(1,index+1)):
+                queue.size()+" files";
+        downloadOptions(description,folder,null,(process,extracted,parity)->
+                startDownload(queue,folder,process,extracted,parity));
+    }
+    private void downloadOptions(String description,String folder,Runnable review,DownloadAction action){
         LinearLayout options=column();
-        options.setPadding(dp(16),0,dp(16),0);
+        options.setPadding(dp(22),dp(8),dp(22),dp(8));
+        options.addView(label(description,16,ink));
+        options.addView(label("Save to Download / NewsLazer /",14,muted));
+        TextView destination=accentLabel(folder,17);
+        destination.setTypeface(Typeface.DEFAULT_BOLD);
+        options.addView(destination);
+        options.addView(label("Allow space for temporary copies and extracted files.",14,muted));
         CheckBox process=new CheckBox(this);
         process.setChecked(true);
         process.setText("Repair with PAR2 and extract archives");
@@ -1027,24 +1074,31 @@ public final class MainActivity extends Activity {
             extracted.setEnabled(enabled);
             parity.setEnabled(enabled);
         });
-        new AlertDialog.Builder(this).setTitle("Save to Downloads?")
-            .setMessage((queue.size()==1?FileLabels.display(queue.get(0).name,
-                    entries!=null && entries.contains(queue.get(0))?releaseTitle:"",
-                    entries==null?1:Math.max(1,entries.indexOf(queue.get(0))+1)):queue.size()+" files")+
-                "\nAllow space for temporary copies and extracted files.")
-            .setView(options).setNegativeButton("Cancel",null)
+        ScrollView scroll=new ScrollView(this);
+        scroll.addView(options);
+        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("Download options")
+            .setView(scroll).setNegativeButton("Cancel",null)
             .setPositiveButton(TransferService.queued()>0?"Add to queue":"Download",(d,w)->{
-                try{
-                    browse.releaseConnection();
-                    boolean processing=process.isChecked();
-                    TransferService.start(this,host,port,user,password,queue,processing,
-                            processing && extracted.isChecked(),processing && parity.isChecked());
-                    downloads();
-                    if(checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                            != android.content.pm.PackageManager.PERMISSION_GRANTED)
-                        requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},15);
-                }catch(RuntimeException failure){status.setText("Could not start transfer. "+failure.getMessage());}
-            }).show();
+                if(user.isEmpty()){
+                    account();
+                    status.setText("Connect, then return to "+(review==null?"Files":"Search")+" to download.");
+                    return;
+                }
+                boolean processing=process.isChecked();
+                action.start(processing,processing && extracted.isChecked(),processing && parity.isChecked());
+            });
+        if(review!=null)dialog.setNeutralButton("View files",(d,w)->review.run());
+        dialog.show();
+    }
+    private void startDownload(List<Nzb.Entry> queue,String folder,boolean process,boolean extracted,boolean parity){
+        try{
+            browse.releaseConnection();
+            TransferService.start(this,host,port,user,password,queue,folder,process,extracted,parity);
+            downloads();
+            if(checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},15);
+        }catch(RuntimeException failure){status.setText("Could not start transfer. "+failure.getMessage());}
     }
     private LinearLayout transferPanel;
     private TextView transferTitle, transferDetail;
@@ -1053,7 +1107,7 @@ public final class MainActivity extends Activity {
     private boolean wasDownloading;
     private Set<Nzb.Entry> handledCompletion=Collections.emptySet();
     private final ExecutorService fileWorker=Executors.newSingleThreadExecutor();
-    private List<SavedDownload> savedFilesSnapshot;
+    private List<SavedDownload.Group> savedFilesSnapshot;
     private boolean linkedFolder, savedFilesDirty=true, fileScanFailed;
     private CancellationSignal fileScan;
     private Runnable renderSavedFiles;
@@ -1132,16 +1186,23 @@ public final class MainActivity extends Activity {
         empty.setVisibility(View.GONE);
         spaced(header,empty,8);
 
-        List<SavedDownload> items=new ArrayList<>();
-        BaseAdapter adapter=list(items,new Rows<SavedDownload>(){
-            public String title(SavedDownload item){return item.name;}
-            public String title(SavedDownload item,int i){return FileLabels.display(item.name,"",i+1);}
-            public String detail(SavedDownload item){
-                return Formatter.formatFileSize(MainActivity.this,item.bytes)+"  ·  "+
-                    android.text.format.DateUtils.formatDateTime(MainActivity.this,item.addedMillis,
+        List<SavedDownload.Group> items=new ArrayList<>();
+        BaseAdapter adapter=list(items,new Rows<SavedDownload.Group>(){
+            public String title(SavedDownload.Group item){return item.folder;}
+            public String title(SavedDownload.Group item,int i){
+                return item.folder.isEmpty()?FileLabels.display(item.files.get(0).name,"",i+1):item.folder;
+            }
+            public String detail(SavedDownload.Group item){
+                int size=item.files.size();
+                String prefix=item.folder.isEmpty()?"":"Folder · "+size+(size==1?" file · ":" files · ");
+                return prefix+Formatter.formatFileSize(MainActivity.this,item.bytes)+"  ·  "+
+                    android.text.format.DateUtils.formatDateTime(MainActivity.this,item.files.get(0).addedMillis,
                         android.text.format.DateUtils.FORMAT_SHOW_DATE|android.text.format.DateUtils.FORMAT_SHOW_TIME);
             }
-            public void open(SavedDownload item){item.open(MainActivity.this);}
+            public void open(SavedDownload.Group item){
+                if(item.folder.isEmpty())item.files.get(0).open(MainActivity.this);
+                else showFolder(item);
+            }
         },header);
         renderSavedFiles=()->{
             items.clear();
@@ -1155,6 +1216,24 @@ public final class MainActivity extends Activity {
         };
         renderSavedFiles.run();
         requestSavedFiles();
+    }
+    private void showFolder(SavedDownload.Group group){
+        BaseAdapter files=new BaseAdapter(){
+            public int getCount(){return group.files.size();}
+            public SavedDownload getItem(int i){return group.files.get(i);}
+            public long getItemId(int i){return i;}
+            public View getView(int i,View old,ViewGroup parent){
+                TextView name=old==null?label("",16,ink):(TextView)old;
+                name.setPadding(dp(24),dp(12),dp(24),dp(12));
+                name.setMinHeight(dp(52));
+                SavedDownload file=getItem(i);
+                name.setText(FileLabels.display(file.name,"",i+1)+"\n"+Formatter.formatFileSize(MainActivity.this,file.bytes));
+                return name;
+            }
+        };
+        new AlertDialog.Builder(this).setTitle(group.folder)
+            .setAdapter(files,(dialog,i)->group.files.get(i).open(this))
+            .setNegativeButton("Close",null).show();
     }
     private void updateSavedEmptyState(){
         if(noSavedFiles!=null){
@@ -1178,13 +1257,14 @@ public final class MainActivity extends Activity {
             try{
                 List<SavedDownload> found=SavedDownload.load(app,signal);
                 boolean linked=SavedDownload.includeLinkedFolder(app,found,signal);
-                runOnUiThread(()->finishSavedFiles(found,linked,signal));
+                List<SavedDownload.Group> groups=SavedDownload.group(found);
+                runOnUiThread(()->finishSavedFiles(groups,linked,signal));
             }catch(IOException | SecurityException | OperationCanceledException error){
                 runOnUiThread(()->finishSavedFiles(null,false,signal));
             }
         });
     }
-    private void finishSavedFiles(List<SavedDownload> files,boolean linked,CancellationSignal signal){
+    private void finishSavedFiles(List<SavedDownload.Group> files,boolean linked,CancellationSignal signal){
         if(isDestroyed() || fileScan!=signal)return;
         fileScan=null;
         if(files!=null){

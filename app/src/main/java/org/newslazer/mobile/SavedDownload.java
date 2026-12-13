@@ -17,9 +17,14 @@ import android.widget.Toast;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 final class SavedDownload {
+    final String folder;
     final String name;
     final long bytes;
     final long addedMillis;
@@ -27,7 +32,8 @@ final class SavedDownload {
     private final Uri uri;
     private final String mimeType;
 
-    private SavedDownload(String name, long bytes, long addedMillis, Uri uri, String mimeType) {
+    private SavedDownload(String folder, String name, long bytes, long addedMillis, Uri uri, String mimeType) {
+        this.folder = folder;
         this.name = name;
         this.bytes = bytes;
         this.addedMillis = addedMillis;
@@ -42,11 +48,12 @@ final class SavedDownload {
                 MediaStore.MediaColumns.DISPLAY_NAME,
                 MediaStore.MediaColumns.SIZE,
                 MediaStore.MediaColumns.DATE_ADDED,
-                MediaStore.MediaColumns.MIME_TYPE
+                MediaStore.MediaColumns.MIME_TYPE,
+                MediaStore.MediaColumns.RELATIVE_PATH
         };
-        String selection = MediaStore.MediaColumns.RELATIVE_PATH + " = ? AND "
+        String selection = MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? AND "
                 + MediaStore.MediaColumns.IS_PENDING + " = 0";
-        String[] selectionArgs = {Environment.DIRECTORY_DOWNLOADS + "/NewsLazer/"};
+        String[] selectionArgs = {DownloadPublisher.DOWNLOADS + "%"};
         String sortOrder = MediaStore.MediaColumns.DATE_ADDED + " DESC, "
                 + MediaStore.MediaColumns._ID + " DESC";
 
@@ -61,8 +68,12 @@ final class SavedDownload {
             int size = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE);
             int dateAdded = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED);
             int mime = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE);
+            int path = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH);
             while (cursor.moveToNext()) {
-                downloads.add(new SavedDownload(
+                String relative = cursor.getString(path);
+                String folder = relative.substring(DownloadPublisher.DOWNLOADS.length());
+                if (folder.endsWith("/")) folder = folder.substring(0, folder.length() - 1);
+                downloads.add(new SavedDownload(folder,
                         cursor.getString(displayName),
                         cursor.getLong(size),
                         cursor.getLong(dateAdded) * 1000L,
@@ -100,26 +111,71 @@ final class SavedDownload {
         String saved = context.getSharedPreferences("reader", Context.MODE_PRIVATE).getString(TREE, null);
         if (saved == null) return false;
         Uri tree = Uri.parse(saved);
-        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
-        String[] columns = { Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
-                Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_MIME_TYPE };
-        java.util.Set<String> names = new java.util.HashSet<>();
-        for (SavedDownload item : items) names.add(item.name);
-        try (Cursor cursor = context.getContentResolver().query(children, columns, null, null, null, cancellation)) {
-            if (cursor == null) return false;
-            while (cursor.moveToNext()) {
-                String name = cursor.getString(1);
-                String mime = cursor.getString(4);
-                if (name == null || name.startsWith(".") || Document.MIME_TYPE_DIR.equals(mime)
-                        || !names.add(name)) continue;
-                items.add(new SavedDownload(name, cursor.getLong(2), cursor.getLong(3),
-                        DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0)), mime));
+        Set<String> names = new HashSet<>();
+        for (SavedDownload item : items) names.add(item.folder + "/" + item.name);
+        Map<String, String> folders = new LinkedHashMap<>();
+        try {
+            if (!readChildren(context, tree, DocumentsContract.getTreeDocumentId(tree), "",
+                    folders, names, items, cancellation)) return false;
+            for (Map.Entry<String, String> entry : folders.entrySet()) {
+                readChildren(context, tree, entry.getValue(), entry.getKey(), null, names, items, cancellation);
             }
         } catch (SecurityException | IllegalArgumentException | SQLException unavailable) {
             return false;
         }
         items.sort((a,b) -> Long.compare(b.addedMillis, a.addedMillis));
         return true;
+    }
+
+    // Only the root and its immediate release folders are created by NewsLazer.
+    private static boolean readChildren(Context context, Uri tree, String parent, String folder,
+            Map<String, String> folders, Set<String> names, List<SavedDownload> items,
+            CancellationSignal cancellation) {
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent);
+        String[] columns = { Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
+                Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_MIME_TYPE };
+        try (Cursor cursor = context.getContentResolver().query(children, columns, null, null, null, cancellation)) {
+            if (cursor == null) return false;
+            while (cursor.moveToNext()) {
+                String name = cursor.getString(1);
+                String mime = cursor.getString(4);
+                if (name == null || name.startsWith(".")) continue;
+                if (Document.MIME_TYPE_DIR.equals(mime)) {
+                    if (folders != null) folders.put(name, cursor.getString(0));
+                } else if (names.add(folder + "/" + name)) {
+                    items.add(new SavedDownload(folder, name, cursor.getLong(2), cursor.getLong(3),
+                            DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0)), mime));
+                }
+            }
+        }
+        return true;
+    }
+
+    static final class Group {
+        final String folder;
+        final List<SavedDownload> files = new ArrayList<>();
+        long bytes;
+
+        Group(String folder) {
+            this.folder = folder;
+        }
+    }
+
+    // Input is newest first. Keep legacy files at the root individually accessible.
+    static List<Group> group(List<SavedDownload> items) {
+        List<Group> groups = new ArrayList<>();
+        Map<String, Group> folders = new LinkedHashMap<>();
+        for (SavedDownload item : items) {
+            Group group = folders.get(item.folder);
+            if (group == null) {
+                group = new Group(item.folder);
+                if (!item.folder.isEmpty()) folders.put(item.folder, group);
+                groups.add(group);
+            }
+            group.files.add(item);
+            group.bytes += item.bytes;
+        }
+        return groups;
     }
 
     void open(Activity activity) {

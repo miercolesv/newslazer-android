@@ -2,6 +2,7 @@ package org.newslazer.mobile;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -35,15 +36,22 @@ public final class TransferQueueTest {
                 + "</segments></file></nzb>";
         List<Nzb.Entry> entries = Nzb.parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
         TransferQueue.Item first = new TransferQueue.Item("news.example.test", 563, "Account",
-                entries, true, true, true);
+                entries, "Example release - 9a4f5c2e", true, true, true);
         TransferQueue.Item second = new TransferQueue.Item("news.example.test", 563, "Account",
                 entries, false, true, true);
         TransferQueue.save(root.toFile(), Arrays.asList(first, second));
+
+        // The v1 format used the same fields before the trailing folder name.
+        Path secondRecord = root.resolve(second.id + ".queue");
+        byte[] record = Files.readAllBytes(secondRecord);
+        ByteBuffer.wrap(record).putInt(0x4e4c4931);
+        Files.write(secondRecord, Arrays.copyOf(record, record.length - Short.BYTES));
 
         List<TransferQueue.Item> restored = TransferQueue.load(root.toFile());
         assert restored.size() == 2;
         TransferQueue.Item restoredFirst = restored.get(0);
         assert restoredFirst.id.equals(first.id);
+        assert restoredFirst.folder.equals("Example release - 9a4f5c2e");
         assert restoredFirst.process && restoredFirst.onlyExtracted && restoredFirst.deferParity;
         assert restoredFirst.matches("NEWS.Example.Test", 563, "Account");
         assert !restoredFirst.matches("news.example.test", 564, "Account");
@@ -55,6 +63,7 @@ public final class TransferQueueTest {
         assert entry.segments.equals(Arrays.asList("first@example.test", "second@example.test"));
         TransferQueue.Item restoredSecond = restored.get(1);
         assert restoredSecond.id.equals(second.id);
+        assert restoredSecond.folder.isEmpty();
         assert !restoredSecond.process && !restoredSecond.onlyExtracted && !restoredSecond.deferParity;
 
         Path firstRecord = root.resolve(first.id + ".queue");
@@ -77,6 +86,15 @@ public final class TransferQueueTest {
             assert TransferQueue.load(root.toFile()).size() == 2;
         }
 
+        TransferQueue.Item invalidFolder = new TransferQueue.Item("news.example.test", 563, "Account",
+                entries, "../outside-downloads", false, false, false);
+        try {
+            TransferQueue.validate(Collections.singletonList(invalidFolder));
+            throw new AssertionError("Expected unsafe folder to fail");
+        } catch (IOException expected) {
+            assert TransferQueue.load(root.toFile()).size() == 2;
+        }
+
         // A truncated referenced record reports the problem rather than silently losing entries.
         Files.write(firstRecord, new byte[3]);
         try {
@@ -86,7 +104,7 @@ public final class TransferQueueTest {
             TransferQueue.save(root.toFile(), Collections.emptyList());
         }
         assert !Files.exists(firstRecord);
-        assert !Files.exists(root.resolve(second.id + ".queue"));
+        assert !Files.exists(secondRecord);
         assert TransferQueue.load(root.toFile()).isEmpty();
     }
 }

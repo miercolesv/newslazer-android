@@ -101,12 +101,12 @@ public final class TransferService extends Service {
         return STORE.submit(()->{TransferQueue.save(root(app),snapshot);return null;});
     }
     static void start(Context context,String host,int port,String user,String password,
-                      List<Nzb.Entry> entries,boolean process,boolean onlyExtracted,boolean deferParity){
+                      List<Nzb.Entry> entries,String folder,boolean process,boolean onlyExtracted,boolean deferParity){
         available();
         if(!queue.isEmpty() && !queue.get(0).matches(host,port,user))
             throw new IllegalStateException("Resume or discard the other account’s queue first.");
         boolean startNow=queue.isEmpty();
-        TransferQueue.Item item=new TransferQueue.Item(host,port,user,entries,process,onlyExtracted,deferParity);
+        TransferQueue.Item item=new TransferQueue.Item(host,port,user,entries,folder,process,onlyExtracted,deferParity);
         queue.add(item);
         try{TransferQueue.validate(queue);}
         catch(IOException e){queue.remove(item);throw new IllegalStateException(reason(e));}
@@ -394,8 +394,8 @@ public final class TransferService extends Service {
         batch.skipped=plan.skipped;
         // The atomic plan owns all remaining private files, even after a process restart.
         clear(new File(work,"parts"));
-        report(batch,"Saving to Downloads / NewsLazer…");
-        DownloadPublisher publisher=new DownloadPublisher(this,work);
+        report(batch,"Saving to "+DownloadPublisher.path(batch.item.folder)+"…");
+        DownloadPublisher publisher=new DownloadPublisher(this,work,batch.item.folder);
         for(OutputPlan.Entry entry:plan.files){
             check(batch);
             File file=new File(work,entry.key);
@@ -465,7 +465,7 @@ public final class TransferService extends Service {
         }
         if(keys.isEmpty())throw new IOException("No complete files.");
         if(!download.skipped.isEmpty())warning+=" Skipped "+download.skipped.size()+" PAR2 volumes.";
-        String summary="Saved "+keys.size()+" to Downloads / NewsLazer. "+repaired+" repaired, "
+        String summary="Saved "+keys.size()+" to "+DownloadPublisher.path(batch.item.folder)+" · "+repaired+" repaired, "
             +extracted+" extracted."+warning+" "+stats;
         OutputPlan plan=OutputPlan.commit(work,keys,summary,download.skipped);
         if(extractedOnly)clear(input);
