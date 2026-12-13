@@ -6,21 +6,19 @@ Search Usenet, browse newsgroups, and download files to your phone. NewsLazer Mo
 
 ## Screenshots
 
-Open **Settings → Accent colour** to choose from six colours. Blue is the default. Tap any screenshot to see it full size.
+Open **Settings → Accent colour** to change the default blue. These screenshots use sample data. Select an image to view it at full size.
 
-| Blue (default) | Accent colour settings | Green |
+| Global search | Accent colours | Newsgroups |
 | :---: | :---: | :---: |
-| [![Search with the default blue accent](screenshots/accent-blue.png)](screenshots/accent-blue.png) | [![Settings showing all six accent colours with Orange selected](screenshots/settings.png)](screenshots/settings.png) | [![Search with the green accent](screenshots/accent-green.png)](screenshots/accent-green.png) |
+| [![Debian 13 search results with the default blue accent](screenshots/global-search.png)](screenshots/global-search.png) | [![Settings showing the six available accent colours](screenshots/accent-picker.png)](screenshots/accent-picker.png) | [![Linux newsgroups with the teal accent](screenshots/newsgroups.png)](screenshots/newsgroups.png) |
 
-The browsing and download examples below use sample data and the Purple accent.
-
-| Global search | Newsgroups | NZB files |
+| Article list | Reader | NZB files |
 | :---: | :---: | :---: |
-| [![Ubuntu 24.04 releases in Global search](screenshots/search.png)](screenshots/search.png) | [![Newsgroups matching comp.lang](screenshots/groups.png)](screenshots/groups.png) | [![Files and recovery volumes in an Ubuntu NZB](screenshots/files.png)](screenshots/files.png) |
+| [![Discussions in comp.os.linux.misc](screenshots/thread-list.png)](screenshots/thread-list.png) | [![Reading a post about desktop choices for an older laptop](screenshots/reader.png)](screenshots/reader.png) | [![Debian installer and PAR2 recovery files](screenshots/nzb-contents.png)](screenshots/nzb-contents.png) |
 
 | Download options | Active queue | Completed downloads |
 | :---: | :---: | :---: |
-| [![PAR2 recovery and archive extraction options](screenshots/options.png)](screenshots/options.png) | [![Transfer progress with controls to stop or pause downloads](screenshots/queue.png)](screenshots/queue.png) | [![Completed files with sizes and dates](screenshots/download.png)](screenshots/download.png) |
+| [![Repair, extraction and recovery options](screenshots/save-options.png)](screenshots/save-options.png) | [![Download progress and queue controls](screenshots/transfer-queue.png)](screenshots/transfer-queue.png) | [![Completed files with sizes and dates](screenshots/saved-files.png)](screenshots/saved-files.png) |
 
 ## Install and sign in
 
